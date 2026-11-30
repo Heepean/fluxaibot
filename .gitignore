@@ -20,7 +20,8 @@
 /.ui-chat*
 /.ui-hub*
 /.ui-*
-/.edge-test-profile*/
+/.edge-*/
+/.edge-eval.js
 /.card-harness.js
 /.runtime-candidate/
 /.runtime-test*.log

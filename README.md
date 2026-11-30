@@ -1,6 +1,6 @@
 # FluxAiBot — Local AI Hub
 
-FluxAiBot is a Windows desktop application for running local GGUF models and exposing its active model, models from a running Ollama server, and loaded LM Studio models through one loopback-only OpenAI-compatible API gateway.
+FluxAiBot is a Windows desktop application with a Windows 11-style interface for running local GGUF models and exposing its active model, models from a running Ollama server, and loaded LM Studio models through one loopback-only OpenAI-compatible API gateway.
 
 ## Interface languages
 
