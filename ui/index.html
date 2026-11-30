@@ -27,10 +27,19 @@
                     <span class="nav-icon" aria-hidden="true">◈</span>
                     <span>Обзор</span>
                 </button>
+                <button class="nav-item" type="button" data-section="chat">
+                    <span class="nav-icon" aria-hidden="true">✎</span>
+                    <span>Чат</span>
+                </button>
                 <button class="nav-item" type="button" data-section="models">
                     <span class="nav-icon" aria-hidden="true">▤</span>
                     <span>Модели</span>
                     <span class="nav-count" id="nav-model-count">0</span>
+                </button>
+                <button class="nav-item" type="button" data-section="lm-studio">
+                    <span class="nav-icon" aria-hidden="true">◉</span>
+                    <span>LM Studio</span>
+                    <span class="nav-count" id="lmstudio-loaded-count">0</span>
                 </button>
                 <button class="nav-item" type="button" data-section="downloads">
                     <span class="nav-icon" aria-hidden="true">⇩</span>
@@ -64,11 +73,6 @@
 
         <div class="workspace">
             <header class="topbar">
-                <div class="breadcrumb">
-                    <span>FluxAiBot</span>
-                    <span class="breadcrumb-separator">/</span>
-                    <strong id="page-title">Обзор</strong>
-                </div>
                 <div class="topbar-actions">
                     <span class="gateway-pill" id="gateway-status-pill">
                         <span class="status-dot" id="gateway-status-dot"></span>
@@ -171,6 +175,55 @@
                             <button class="text-button text-button-arrow" type="button" data-action="go-gateway">Настроить подключение <span aria-hidden="true">→</span></button>
                         </article>
                     </div>
+
+                    <article class="panel quick-connect-panel">
+                        <div class="panel-heading">
+                            <div>
+                                <p class="eyebrow">БЫСТРЫЙ СТАРТ</p>
+                                <h2>Подключите модель к OpenCode</h2>
+                            </div>
+                            <span class="mini-status" id="opencode-model-summary" aria-live="polite">Проверяем модели…</span>
+                        </div>
+                        <p class="panel-description">Один адрес и токен FluxAiBot для моделей, плюс локальная проектная память в OpenCode. Память ищет нужные заметки, не загружая всю историю в контекст модели.</p>
+                        <div class="quick-connect-steps">
+                            <div><span>1</span><p><strong>Запустите модель</strong><br>Выберите GGUF — встроенный runtime запустит её без сторонних приложений.</p></div>
+                            <div><span>2</span><p><strong>Скопируйте подключение</strong><br>Готовая конфигурация включает адрес шлюза, токен и доступные модели.</p></div>
+                            <div><span>3</span><p><strong>Выберите модель в OpenCode</strong><br>Выберите «active model», чтобы он использовал текущую модель FluxAiBot.</p></div>
+                        </div>
+                        <div class="quick-connect-actions">
+                            <button class="btn btn-primary" type="button" data-action="copy-opencode-config" id="btn-copy-opencode-dashboard" disabled>Скопировать подключение OpenCode</button>
+                            <button class="btn btn-secondary" type="button" data-action="refresh-ai-models">Обновить список моделей</button>
+                            <button class="text-button text-button-arrow" type="button" data-action="go-models">Открыть библиотеку GGUF <span aria-hidden="true">→</span></button>
+                            <button class="text-button text-button-arrow" type="button" data-action="go-lmstudio">Открыть модели LM Studio <span aria-hidden="true">→</span></button>
+                        </div>
+                    </article>
+                </section>
+
+                <section id="chat" class="section" data-page-title="Чат" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <p class="eyebrow">ВСТРОЕННЫЙ КЛИЕНТ</p>
+                            <h1>Чат с активной моделью</h1>
+                            <p class="page-description">Общайтесь с моделью прямо в FluxAiBot — без OpenCode и других клиентов. Запросы идут через локальный API-шлюз на этом ПК.</p>
+                        </div>
+                        <button class="btn btn-secondary" type="button" data-action="clear-chat">Новый чат</button>
+                    </div>
+                    <article class="panel chat-panel">
+                        <div class="chat-messages" id="chat-messages" aria-live="polite">
+                            <div class="chat-empty" id="chat-empty">
+                                <strong>Начните диалог</strong>
+                                <p>Запустите модель и напишите сообщение. История хранится только в памяти этого окна.</p>
+                            </div>
+                        </div>
+                        <form id="chat-form" class="chat-composer">
+                            <textarea id="chat-input" rows="2" maxlength="200000" placeholder="Напишите сообщение…" aria-label="Сообщение"></textarea>
+                            <div class="chat-composer-actions">
+                                <span class="subtle-text" id="chat-status">Модель не запущена.</span>
+                                <button class="btn btn-danger" type="button" id="chat-stop" hidden>Остановить</button>
+                                <button class="btn btn-primary" type="submit" id="chat-send">Отправить</button>
+                            </div>
+                        </form>
+                    </article>
                 </section>
 
                 <section id="models" class="section" data-page-title="Модели" hidden>
@@ -192,6 +245,38 @@
                             <span aria-hidden="true">↻</span> Сканировать
                         </button>
                     </article>
+                    <article class="panel context-panel">
+                        <div class="folder-copy">
+                            <label class="field-label" for="runtime-context-select">КОНТЕКСТ МОДЕЛИ</label>
+                            <strong class="folder-path">64–256k и экономия памяти</strong>
+                            <p class="subtle-text">Большой контекст требует много памяти. Для 64k и больше FluxAiBot сам включает квантование KV-кэша и Flash Attention, чтобы модель помещалась в ОЗУ и VRAM. При нехватке памяти он сначала попробует более экономный KV-кэш, затем уменьшит контекст. 1M доступен только моделям, которые заявляют такую длину контекста в GGUF.</p>
+                            <p class="subtle-text" id="runtime-context-detail">Фактический контекст появится после запуска модели.</p>
+                        </div>
+                        <div class="context-controls">
+                            <div class="context-field">
+                                <label class="field-label" for="runtime-context-select">РАЗМЕР КОНТЕКСТА</label>
+                                <select class="text-control context-select" id="runtime-context-select" aria-label="Размер контекста модели">
+                                    <option value="8192">Экономный · 8k</option>
+                                    <option value="32768">32k</option>
+                                    <option value="65536">64k · рекомендуется</option>
+                                    <option value="131072">128k</option>
+                                    <option value="200000">200k</option>
+                                    <option value="262144">256k · максимум для длинных задач</option>
+                                    <option value="1000000">1M · только если поддерживается моделью</option>
+                                </select>
+                            </div>
+                            <div class="context-field">
+                                <label class="field-label" for="runtime-kv-select">ТОЧНОСТЬ KV-КЭША</label>
+                                <select class="text-control context-select" id="runtime-kv-select" aria-label="Точность KV-кэша">
+                                    <option value="auto">Авто · баланс памяти и качества</option>
+                                    <option value="f16">f16 · максимальное качество</option>
+                                    <option value="q8_0">q8_0 · меньше памяти</option>
+                                    <option value="q4_0">q4_0 · максимум экономии</option>
+                                </select>
+                                <p class="subtle-text" id="runtime-kv-detail">KV-кэш хранит контекст диалога в памяти. q8_0 обычно экономит около половины памяти KV-кэша при небольшой потере качества.</p>
+                            </div>
+                        </div>
+                    </article>
                     <div class="list-toolbar">
                         <div>
                             <h2>Доступные модели</h2>
@@ -212,6 +297,38 @@
                     </div>
                 </section>
 
+                <section id="lm-studio" class="section" data-page-title="LM Studio" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <p class="eyebrow">ВНЕШНИЙ RUNTIME</p>
+                            <h1>Модели в LM Studio</h1>
+                            <p class="page-description">Загружайте несколько моделей одновременно через официальный CLI LM Studio. Состояние памяти контролирует сам LM Studio.</p>
+                        </div>
+                        <button class="btn btn-secondary" type="button" data-action="refresh-lmstudio">↻ Обновить</button>
+                    </div>
+                    <div class="notice notice-info">
+                        <span class="notice-icon" aria-hidden="true">i</span>
+                        <p id="lmstudio-server-state">Проверяем LM Studio…</p>
+                    </div>
+                    <p class="app-message" id="lmstudio-message" role="status" hidden></p>
+                    <div class="lmstudio-models-grid" id="lmstudio-models">
+                        <div class="empty-state"><p>Загружаем список моделей LM Studio…</p></div>
+                    </div>
+                    <article class="panel opencode-panel">
+                        <div class="panel-heading">
+                            <div>
+                                <p class="eyebrow">РУЧНОЕ ПОДКЛЮЧЕНИЕ</p>
+                                <h2>OpenCode</h2>
+                            </div>
+                            <button class="btn btn-secondary" type="button" data-action="copy-opencode-config" id="btn-copy-opencode" disabled>Скопировать конфигурацию</button>
+                        </div>
+                        <p class="subtle-text">Скопируйте блок и объедините его с `opencode.json` или `opencode.jsonc`. Он подключает единый API моделей и локальный MCP памяти проектов. В начале работы попросите OpenCode искать сохранённые заметки; модель должна поддерживать вызов инструментов. Память хранится на этом ПК и не означает, что модель одновременно обрабатывает миллион токенов.</p>
+                        <pre class="config-snippet" id="opencode-config">Загрузите хотя бы одну модель, чтобы создать конфигурацию OpenCode.</pre>
+                        <p class="subtle-text">Скопированная конфигурация содержит постоянный токен FluxAiBot в заголовке Authorization. Храните её локально и не публикуйте. Если в LM Studio включена защита API, задайте <code>LMSTUDIO_API_KEY</code> в окружении FluxAiBot.</p>
+                        <p class="subtle-text">Фрагмент подключает OpenAI Chat Completions, но поддержка вызова инструментов зависит от выбранной модели. Проверьте tool calls отдельно для каждой модели.</p>
+                    </article>
+                </section>
+
                 <section id="downloads" class="section" data-page-title="Скачать ИИ" hidden>
                     <div class="section-heading">
                         <div>
@@ -226,6 +343,17 @@
                         <p>Показываются только публичные модели без gated-доступа. Перед загрузкой проверьте лицензию и карточку автора. Модели скачиваются в папку библиотеки FluxAiBot; доступно скачивание отдельных файлов и полных наборов GGUF-шардов.</p>
                     </div>
                     <article class="panel hub-search-panel">
+                        <p class="eyebrow">ПОДБОР ДЛЯ OPENCODE</p>
+                        <h2>Qwen3: модели новее и сильнее</h2>
+                        <p class="subtle-text">Это официальные GGUF Qwen3 с поддержкой рассуждений и инструментов. 8B (~5 ГБ) подойдёт для 8 ГБ VRAM; 14B (~9 ГБ) — мощнее для 16 ГБ; Coder-30B (~18 ГБ) требует заметно больше ресурсов. Кнопка найдёт вариант Q4_K_M и сразу начнёт загрузку в выбранную папку. Перед нажатием проверь свободное место. Контекст начни с 8k.</p>
+                        <div class="hub-search-row">
+                            <button class="btn btn-secondary" type="button" data-action="download-recommended-model" data-repo-id="Qwen/Qwen3-8B-GGUF" data-variant="Q4_K_M" data-max-size="8">Скачать Qwen3-8B · ~5 ГБ</button>
+                            <button class="btn btn-secondary" type="button" data-action="download-recommended-model" data-repo-id="Qwen/Qwen3-14B-GGUF" data-variant="Q4_K_M" data-max-size="16">Скачать Qwen3-14B · ~9 ГБ</button>
+                            <button class="btn btn-secondary" type="button" data-action="download-recommended-model" data-repo-id="ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF" data-variant="Q4_K_M" data-max-size="24">Скачать Qwen3-Coder-30B · ~18 ГБ</button>
+                        </div>
+                        <p class="subtle-text">Qwen3-8B и 14B имеют нативный контекст 32k. У Coder-30B заявлено 256k, но на этом ПК такой контекст не поместится; начни с 8k. Ни одна модель не гарантирует безошибочный код. Проверь tool calling в OpenCode. Память MCP и краткий AGENTS.md помогут сохранить требования между задачами.</p>
+                    </article>
+                    <article class="panel hub-search-panel">
                         <label class="field-label" for="hub-search">ПОИСК МОДЕЛЕЙ</label>
                         <div class="hub-search-row">
                             <input class="text-control" id="hub-search" type="search" maxlength="160" placeholder="Например: Qwen coder, Llama instruct…" autocomplete="off">
@@ -235,6 +363,7 @@
                                 <option value="4">До 4 ГБ</option>
                                 <option value="8">До 8 ГБ</option>
                                 <option value="16">До 16 ГБ</option>
+                                <option value="24">До 24 ГБ</option>
                             </select>
                             <select class="select-control" id="hub-purpose-filter" aria-label="Для чего нужна модель">
                                 <option value="all">Любая задача</option>

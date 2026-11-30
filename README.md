@@ -1,6 +1,6 @@
 # FluxAiBot — Local AI Hub
 
-FluxAiBot is a Windows desktop application for running local GGUF models through a bundled `llama.cpp` server and accessing the active model through a loopback-only HTTP gateway.
+FluxAiBot is a Windows desktop application for running local GGUF models and exposing its active model, models from a running Ollama server, and loaded LM Studio models through one loopback-only OpenAI-compatible API gateway.
 
 ## Interface languages
 
@@ -8,24 +8,27 @@ The interface supports English, Russian, Ukrainian, Spanish, Simplified Chinese,
 
 ![FluxAiBot model catalog](docs/screenshots/fluxaibot.png)
 
+![FluxAiBot built-in chat](docs/screenshots/chat.png)
+
 [Download the latest release](https://github.com/Heepean/fluxaibot/releases/latest) — portable EXE, installer, and SHA-256 checksums.
 
 ## Getting started
 
 1. Start FluxAiBot.
-2. In **Models**, choose a folder containing a `.gguf` model and scan it.
-3. Start a model from the results.
-4. In **API Gateway**, copy the gateway token when needed. The token is generated for the current application run and is not shown until requested.
+2. If `C:\Users\<name>\Ai-me` exists, FluxAiBot selects and scans it automatically.
+3. Use **LM Studio** to list and load models, or use installed Ollama models through the unified gateway.
+4. Use **Models** to run one selected GGUF through the built-in llama.cpp runtime, then open **Chat** to talk to it directly in FluxAiBot without another client.
+5. In **LM Studio**, copy the OpenCode provider snippet for the unified gateway. Its persistent FluxAiBot token routes requests to built-in, Ollama, and loaded LM Studio models.
 
-See the [Russian user guide](docs/USER_GUIDE_RU.md) and [v1.1.1 release notes](docs/RELEASE_NOTES_v1.1.1.md) for installation, model selection, GPU behavior, API setup, and limitations.
+See the [Russian user guide](docs/USER_GUIDE_RU.md) and [v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md) for installation, model selection, long-context tuning, GPU behavior, API setup, and limitations.
 
 On Windows, run `Publish-to-GitHub.bat` to push the prepared source and release. If needed, it opens the official browser sign-in before publishing to [GitHub Releases](https://github.com/Heepean/fluxaibot/releases).
 
 The portable application is distributed as a single EXE; the installer is a separate NSIS setup EXE. The verified `llama-server` runtime is embedded in the application and extracted to `%LOCALAPPDATA%\\FluxAiBot\\runtime` on first use. The application does not include a GGUF model. Model files remain in the folder you choose. The last successfully scanned model folder is saved in the local application database and restored on the next launch; use **Scan** to refresh its model list. The API gateway listens on `127.0.0.1:12345`; the bundled model runtime listens on `127.0.0.1:12346`.
 
-Scanning only reads directory entries and model metadata; it does not hash multi-gigabyte model files. Before launch, the selected model's size and modification timestamp are checked against the scan. Files named `mmproj-*.gguf` are multimodal projector sidecars, not standalone language models. Select the main model GGUF to start inference; projector files are detected but cannot be launched separately.
+Scanning reads directory entries, model metadata and the GGUF header (architecture and declared context); it does not hash multi-gigabyte model files. Before launch, the selected model's size and modification timestamp are checked against the scan. Files named `mmproj-*.gguf` are multimodal projector sidecars, not standalone language models. Select the main model GGUF to start inference; projector files are detected but cannot be launched separately.
 
-The runtime prefers an available CUDA device, then Vulkan, and finally CPU. GPU runs request automatic layer offload and llama.cpp memory fitting; if a GPU runtime fails readiness, FluxAiBot reports the reason and tries the next backend. The active backend and device are shown in status. Vulkan inference has been verified on an AMD Radeon RX 7700 XT; CUDA is built for NVIDIA devices, but CUDA inference requires validation on NVIDIA hardware.
+The runtime prefers an available CUDA device, then Vulkan, and finally CPU. GPU runs request automatic layer offload and llama.cpp memory fitting; if a GPU runtime fails readiness, FluxAiBot reports the reason and tries the next backend. The active backend and device are shown in status. From 64k context upward, FluxAiBot enables q8_0 KV-cache quantization and requests Flash Attention automatically (the runtime may disable Flash Attention if the backend does not support it); the KV-cache precision can be overridden in **Models → Context**. Weights are loaded with `--load-mode none` for contexts of 128k and above or when free memory is tight, which keeps the SSD out of inference; short contexts with plenty of headroom keep the faster `mmap` mode. If memory is tight, FluxAiBot first tries a leaner KV cache, then reduces the context and reports the effective value read from the runtime. Vulkan inference and 256k context have been verified on an AMD Radeon RX 7700 XT. The bundled CUDA binary is the previous validated 0.9.0 build; new architectures on NVIDIA are attempted through Vulkan, and CUDA inference still requires validation on NVIDIA hardware.
 
 ## Download models from Hugging Face
 
@@ -64,12 +67,12 @@ response = client.chat.completions.create(
 print(response.choices[0].message.content)
 ```
 
-The gateway currently implements OpenAI Chat Completions only. It does not claim support for OpenAI Responses or Anthropic Messages. Integration detection is informational; automatic configuration of external coding tools is not currently verified.
+The FluxAiBot gateway currently implements OpenAI Chat Completions only. It does not claim support for OpenAI Responses or Anthropic Messages. LM Studio is managed through its documented CLI. The OpenCode provider snippet is manual; configuration changes and end-to-end tool-call behavior are not verified.
 
 ## Runtime and data
 
 - Target: Windows 10/11 x64.
-- The bundled `llama-server.exe` is verified against the hash in `src-tauri/resources/runtime-manifest.json` before launch.
+- The bundled CPU and Vulkan `llama-server` 1.1.0 (llama.cpp) are verified against `src-tauri/resources/runtime-manifest.json` before launch. The CUDA binary remains the validated 0.9.0 build (`cuda_legacy`); new architectures on NVIDIA fall back to the updated Vulkan runtime. The runtime is started with the persistent FluxAiBot API key, its built-in web UI is disabled, and only loopback clients holding that token can use it.
 - Portable builds and the NSIS installer contain the runtime inside the main application executable; only the runtime copy extracted to `%LOCALAPPDATA%` is needed to launch it.
 - Application data and SQLite storage are kept under `%LOCALAPPDATA%\FluxAiBot`.
 - The gateway binds only to loopback; it is not exposed to the LAN.

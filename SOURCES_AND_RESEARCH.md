@@ -1,6 +1,6 @@
 # Official sources & research notes
 
-Research checked: **2026-11-09**. Vendor docs and product behavior can change; re-check at implementation time and pin tested versions. No undocumented APIs should be inferred from examples.
+Research checked: **2026-11-30**. Vendor docs and product behavior can change; re-check at implementation time and pin tested versions. No undocumented APIs should be inferred from examples.
 
 ## LM Studio / Bionic
 - CLI: https://lmstudio.ai/docs/cli

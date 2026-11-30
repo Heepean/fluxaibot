@@ -24,10 +24,42 @@ async fn get_api_token(
 }
 
 #[tauri::command]
+async fn get_gateway_models(
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+) -> Result<serde_json::Value, String> {
+    let gateway = local_ai_hub_lib::gateway::GatewayState::from_app(state.inner());
+    let models = local_ai_hub_lib::gateway::model_catalog(&gateway).await?;
+    Ok(serde_json::json!({"data": models}))
+}
+
+#[tauri::command]
 async fn discover_integrations(
     state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
 ) -> Result<serde_json::Value, String> {
     state.discover_integrations().await
+}
+
+#[tauri::command]
+async fn get_lm_studio_status(
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+) -> Result<serde_json::Value, String> {
+    state.get_lm_studio_status().await
+}
+
+#[tauri::command]
+async fn load_lm_studio_model(
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+    model_key: String,
+) -> Result<serde_json::Value, String> {
+    state.load_lm_studio_model(&model_key).await
+}
+
+#[tauri::command]
+async fn unload_lm_studio_model(
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+    model_key: String,
+) -> Result<(), String> {
+    state.unload_lm_studio_model(&model_key).await
 }
 
 #[tauri::command]
@@ -43,6 +75,24 @@ async fn start_runtime(
     model_id: String,
 ) -> Result<serde_json::Value, String> {
     state.start_runtime(&model_id).await
+}
+
+#[tauri::command]
+async fn set_runtime_context_tokens(
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+    tokens: u32,
+) -> Result<(), String> {
+    state.set_runtime_context_tokens(tokens).await
+}
+
+#[tauri::command]
+async fn set_runtime_kv_cache(
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+    mode: String,
+) -> Result<(), String> {
+    let mode = local_ai_hub_lib::runtime::KvCacheMode::parse(&mode)
+        .ok_or_else(|| format!("Unsupported KV-cache mode: {mode}"))?;
+    state.set_runtime_kv_cache(mode).await
 }
 
 #[tauri::command]
@@ -269,9 +319,15 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_status,
             get_api_token,
+            get_gateway_models,
             discover_integrations,
+            get_lm_studio_status,
+            load_lm_studio_model,
+            unload_lm_studio_model,
             get_capabilities,
             start_runtime,
+            set_runtime_context_tokens,
+            set_runtime_kv_cache,
             stop_runtime,
             scan_models,
             search_huggingface_models,

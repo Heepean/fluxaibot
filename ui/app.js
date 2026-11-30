@@ -12,12 +12,22 @@ const app = {
     currentSection: 'dashboard',
     modelsFolder: '',
     models: [],
+    lmStudio: null,
+    lmStudioBusy: false,
+    openCodeModels: null,
+    openCodeConfigRequest: 0,
     status: null,
     statusRequest: null,
     messageTimer: null,
     heartbeat: null,
     hubModels: [],
     hubDownloadPoll: null,
+    chat: {
+        messages: [],
+        busy: false,
+        controller: null,
+        discard: false
+    },
 
     async init() {
         window.FluxAiBotI18n.init();
@@ -26,7 +36,12 @@ const app = {
         this.setupModelSearch();
         this.applyTheme(this.getSavedTheme());
         this.addLog('Интерфейс FluxAiBot запущен.');
-        await Promise.all([this.loadStatus(), this.loadIntegrations()]);
+        await Promise.all([
+            this.loadStatus(),
+            this.loadIntegrations(),
+            this.loadLmStudioStatus()
+        ]);
+        if (this.modelsFolder) await this.scanModels();
         this.startHeartbeat();
     },
 
@@ -54,6 +69,12 @@ const app = {
                 this.showMessage(`Не удалось сохранить язык интерфейса: ${this.errorMessage(error)}`);
             }
         });
+        document.getElementById('runtime-context-select').addEventListener('change', event => {
+            this.setRuntimeContextTokens(Number(event.target.value));
+        });
+        document.getElementById('runtime-kv-select').addEventListener('change', event => {
+            this.setRuntimeKvCache(event.target.value);
+        });
         document.getElementById('hub-search').addEventListener('keydown', event => {
             if (event.key === 'Enter') this.searchHubModels();
         });
@@ -62,6 +83,17 @@ const app = {
         });
         document.getElementById('hub-purpose-filter').addEventListener('change', () => {
             this.renderHubModels();
+        });
+        document.getElementById('chat-form').addEventListener('submit', event => {
+            event.preventDefault();
+            this.sendChatMessage();
+        });
+        document.getElementById('chat-stop').addEventListener('click', () => this.stopChatMessage());
+        document.getElementById('chat-input').addEventListener('keydown', event => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                this.sendChatMessage();
+            }
         });
     },
 
@@ -75,22 +107,31 @@ const app = {
         const actions = {
             'go-dashboard': () => this.navigateTo('dashboard'),
             'go-models': () => this.navigateTo('models'),
+            'go-lmstudio': () => this.navigateTo('lm-studio'),
             'go-gateway': () => this.navigateTo('gateway'),
             'refresh': () => this.refresh(),
+            'refresh-ai-models': () => this.refreshAiModels(),
             'refresh-integrations': () => this.loadIntegrations(),
+            'refresh-lmstudio': () => this.loadLmStudioStatus(),
+            'load-lmstudio-model': () => this.loadLmStudioModel(button.dataset.modelKey),
+            'unload-lmstudio-model': () => this.unloadLmStudioModel(button.dataset.modelKey),
+            'copy-opencode-config': () => this.copyOpenCodeConfig(),
             'select-folder': () => this.selectModelsFolder(),
             'scan-models': () => this.scanModels(),
             'search-hub-models': () => this.searchHubModels(),
+            'download-recommended-model': () => this.downloadRecommendedModel(button),
             'download-hub-model': () => this.downloadHubModel(button),
             'cancel-hub-download': () => this.cancelHubDownload(),
             'start-model': () => this.startModel(button.dataset.modelId, button),
-            'stop-runtime': () => this.stopRuntime(),
+            'switch-model': () => this.switchModel(button.dataset.modelId, button),
+            'stop-runtime': () => this.stopRuntime(button),
             'copy-url': () => this.copyUrl(),
             'toggle-token': () => this.toggleToken(),
             'copy-token': () => this.copyToken(),
             'save-settings': () => this.saveSettings(),
             'collect-diagnostics': () => this.collectDiagnostics(),
-            'clear-log': () => this.clearLog()
+            'clear-log': () => this.clearLog(),
+            'clear-chat': () => this.clearChat()
         };
         const handler = actions[action];
         if (handler) handler();
@@ -113,13 +154,22 @@ const app = {
             page.hidden = !active;
             page.classList.toggle('is-active', active);
         });
-        document.getElementById('page-title').textContent = target.dataset.pageTitle;
+        const pageTitle = document.getElementById('page-title');
+        if (pageTitle) pageTitle.textContent = target.dataset.pageTitle;
         document.querySelector('.main-content').scrollTop = 0;
     },
 
     async refresh() {
-        await Promise.all([this.loadStatus(), this.loadIntegrations()]);
+        await Promise.all([
+            this.loadStatus(),
+            this.loadIntegrations(),
+            this.loadLmStudioStatus()
+        ]);
         this.addLog('Состояние приложения обновлено.');
+    },
+
+    async refreshAiModels() {
+        await Promise.all([this.loadStatus(), this.loadLmStudioStatus()]);
     },
 
     showMessage(message, type = 'error') {
@@ -192,8 +242,47 @@ const app = {
         document.getElementById('gateway-url').textContent = data.api_url || 'Недоступно';
         document.getElementById('gateway-url-input').value = data.api_url || '';
         document.getElementById('runtime-error').textContent = data.runtime_error || '';
-        document.getElementById('runtime-warning').textContent = data.runtime_warning || '';
+        document.getElementById('runtime-warning').textContent = data.runtime_warning
+            ? String(data.runtime_warning)
+                .split('\n')
+                .map(line => window.FluxAiBotI18n.translate(line))
+                .join('\n')
+            : '';
         document.getElementById('gateway-error').textContent = data.gateway_error || '';
+        const contextSelect = document.getElementById('runtime-context-select');
+        if (contextSelect) {
+            const configuredContext = String(data.runtime_context_tokens || 8192);
+            if (contextSelect.value !== configuredContext) contextSelect.value = configuredContext;
+            contextSelect.disabled = !['stopped', 'failed'].includes(runtimeState);
+        }
+        const kvSelect = document.getElementById('runtime-kv-select');
+        if (kvSelect) {
+            const configuredKv = String(data.runtime_kv_cache || 'auto');
+            if (kvSelect.value !== configuredKv) kvSelect.value = configuredKv;
+            kvSelect.disabled = !['stopped', 'failed'].includes(runtimeState);
+        }
+        const contextDetail = document.getElementById('runtime-context-detail');
+        if (contextDetail) {
+            const configuredContext = Number(data.runtime_context_tokens || 8192);
+            const effectiveContext = Number(data.runtime_effective_context_tokens || 0);
+            const effectiveKv = data.runtime_effective_kv_cache || data.runtime_kv_cache || 'auto';
+            const loadMode = data.runtime_load_mode ? ` · ${data.runtime_load_mode}` : '';
+            if (['ready', 'loading', 'starting'].includes(runtimeState) && effectiveContext > 0) {
+                const template = effectiveContext < configuredContext
+                    ? 'Фактический контекст: {{context}} · KV {{kv}} (запрошено {{requested}}; контекст уменьшен из-за памяти).'
+                    : 'Фактический контекст: {{context}} · KV {{kv}}.';
+                contextDetail.textContent = window.FluxAiBotI18n.translate(template)
+                    .replace('{{context}}', this.formatContextTokens(effectiveContext))
+                    .replace('{{requested}}', this.formatContextTokens(configuredContext))
+                    .replace('{{kv}}', effectiveKv) + loadMode;
+            } else {
+                contextDetail.textContent = window.FluxAiBotI18n.translate(
+                    'Будет применено при запуске: {{context}} · KV {{kv}}.'
+                )
+                    .replace('{{context}}', this.formatContextTokens(configuredContext))
+                    .replace('{{kv}}', data.runtime_kv_cache || 'auto');
+            }
+        }
         document.getElementById('runtime-summary').textContent = this.runtimeSummary(
             runtimeState,
             activeModel,
@@ -205,6 +294,7 @@ const app = {
         this.updateRuntimeIndicator(runtimeState);
         this.updateConnectionStatus(gatewayRunning, gatewayRunning ? 'Работает' : 'Недоступен');
         this.updateRuntimeControls(runtimeState);
+        this.updateChatControls(runtimeState, data);
         if (this.models.length) this.renderModels(this.models);
     },
 
@@ -212,15 +302,15 @@ const app = {
         if (state === 'ready') {
             if (backend && device?.name) {
                 return window.FluxAiBotI18n.translate(
-                    `{{model}} запущена и готова принимать локальные запросы. Режим: {{backend}} · {{device}}.`
-                        .replace('{{model}}', modelName)
-                        .replace('{{backend}}', backend.toUpperCase())
-                        .replace('{{device}}', device.name)
-                );
+                    '{{model}} запущена и готова принимать локальные запросы. Режим: {{backend}} · {{device}}.'
+                )
+                    .replace('{{model}}', modelName)
+                    .replace('{{backend}}', backend.toUpperCase())
+                    .replace('{{device}}', device.name);
             }
             return window.FluxAiBotI18n.translate(
-                `{{model}} запущена и готова принимать локальные запросы.`.replace('{{model}}', modelName)
-            );
+                '{{model}} запущена и готова принимать локальные запросы.'
+            ).replace('{{model}}', modelName);
         }
         if (state === 'starting' || state === 'loading') return window.FluxAiBotI18n.translate('Подождите, пока runtime подготовит модель.');
         if (state === 'stopping') return window.FluxAiBotI18n.translate('Runtime завершает работу.');
@@ -265,6 +355,35 @@ const app = {
         document.getElementById('btn-stop-dashboard').disabled = !canStop;
     },
 
+    updateChatControls(state, data) {
+        const send = document.getElementById('chat-send');
+        const stop = document.getElementById('chat-stop');
+        const status = document.getElementById('chat-status');
+        if (!send || !status) return;
+        send.disabled = state !== 'ready' || this.chat.busy;
+        if (stop) stop.hidden = !this.chat.busy;
+        if (this.chat.busy) {
+            status.textContent = window.FluxAiBotI18n.translate('Модель отвечает…');
+            return;
+        }
+        if (state === 'ready') {
+            const model = data.active_model?.display_name || 'FluxAiBot';
+            const context = Number(data.runtime_effective_context_tokens || 0);
+            const contextLabel = context > 0 ? ` · ${this.formatContextTokens(context)}` : '';
+            status.textContent = window.FluxAiBotI18n.translate(
+                'Модель: {{model}}{{context}}. Введите сообщение и нажмите Enter.'
+            )
+                .replace('{{model}}', model)
+                .replace('{{context}}', contextLabel);
+        } else if (state === 'starting' || state === 'loading') {
+            status.textContent = window.FluxAiBotI18n.translate('Модель загружается…');
+        } else if (state === 'failed') {
+            status.textContent = window.FluxAiBotI18n.translate('Модель не запущена из-за ошибки. Проверьте сообщение об ошибке.');
+        } else {
+            status.textContent = window.FluxAiBotI18n.translate('Модель не запущена. Запустите её на вкладке «Модели».');
+        }
+    },
+
     async loadIntegrations() {
         const button = document.querySelector('[data-action="refresh-integrations"]');
         if (button) button.disabled = true;
@@ -285,6 +404,502 @@ const app = {
             );
         } finally {
             if (button) button.disabled = false;
+        }
+    },
+
+    async loadLmStudioStatus() {
+        const button = document.querySelector('[data-action="refresh-lmstudio"]');
+        if (button) button.disabled = true;
+        try {
+            const status = await TauriAPI.invoke('get_lm_studio_status');
+            if (!status || typeof status.detected !== 'boolean' || !Array.isArray(status.models)) {
+                throw new Error('LM Studio вернул некорректный список моделей.');
+            }
+            this.lmStudio = status;
+            this.renderLmStudio(status);
+            await this.updateOpenCodeConfig();
+            return status;
+        } catch (error) {
+            this.lmStudio = null;
+            this.renderLmStudio(null);
+            await this.updateOpenCodeConfig();
+            this.showLmStudioMessage(`Не удалось получить состояние LM Studio: ${this.errorMessage(error)}`);
+            return null;
+        } finally {
+            if (button) button.disabled = false;
+        }
+    },
+
+    renderLmStudio(status) {
+        const grid = document.getElementById('lmstudio-models');
+        const state = document.getElementById('lmstudio-server-state');
+        const loadedCount = status?.models?.filter(model => model.loaded).length || 0;
+        document.getElementById('lmstudio-loaded-count').textContent = String(loadedCount);
+        grid.replaceChildren();
+
+        if (!status) {
+            state.textContent = 'Состояние LM Studio недоступно. Проверьте lms CLI и нажмите «Обновить».';
+            grid.append(this.createEmptyState('Список моделей недоступен', 'Приложение не смогло связаться с lms CLI.'));
+            return;
+        }
+        if (!status.detected) {
+            state.textContent = 'LM Studio не найден. Установите и запустите LM Studio, затем проверьте наличие lms CLI.';
+            grid.append(this.createEmptyState('LM Studio не найден', 'Модели из локальной папки можно запускать во встроенном runtime на вкладке «Модели».'));
+            return;
+        }
+
+        const version = status.version ? ` · ${status.version}` : ' · версия неизвестна';
+        const server = status.server_running
+            ? window.FluxAiBotI18n.translate(
+                `Сервер LM Studio работает на 127.0.0.1:{{port}}{{version}}.`
+                    .replace('{{port}}', status.server_port || 'порт не определён')
+                    .replace('{{version}}', version)
+            )
+            : window.FluxAiBotI18n.translate(
+                `Сервер LM Studio остановлен{{version}}. Нажмите «Загрузить» у модели, чтобы запустить его на localhost.`
+                    .replace('{{version}}', version)
+            );
+        state.textContent = `${server} ${window.FluxAiBotI18n.translate(
+            `Загружено моделей: {{count}}.`.replace('{{count}}', String(loadedCount))
+        )}`;
+        if (!status.models.length) {
+            grid.append(this.createEmptyState('В библиотеке LM Studio нет моделей', 'Импортируйте GGUF в LM Studio, затем нажмите «Обновить».'));
+        } else {
+            status.models.forEach(model => {
+                const card = document.createElement('article');
+                card.className = `model-card${model.loaded ? ' is-active' : ''}`;
+
+                const heading = document.createElement('div');
+                heading.className = 'model-card-head';
+                const symbol = document.createElement('span');
+                symbol.className = 'model-symbol';
+                symbol.textContent = 'LM';
+                const title = document.createElement('div');
+                title.className = 'model-title-wrap';
+                const name = document.createElement('h3');
+                name.className = 'model-name';
+                name.textContent = model.displayName || model.modelKey;
+                const size = document.createElement('span');
+                size.className = 'model-size';
+                size.textContent = this.formatBytes(model.sizeBytes);
+                title.append(name, size);
+                heading.append(symbol, title);
+                if (model.loaded) {
+                    const badge = document.createElement('span');
+                    badge.className = 'model-badge';
+                    badge.textContent = 'Загружена';
+                    heading.append(badge);
+                }
+
+                const path = document.createElement('p');
+                path.className = 'model-path';
+                path.textContent = model.path || model.modelKey;
+                path.title = path.textContent;
+                const footer = document.createElement('div');
+                footer.className = 'model-card-footer';
+                const architecture = document.createElement('span');
+                architecture.className = 'subtle-text';
+                architecture.textContent = model.architecture || 'GGUF';
+                const action = document.createElement('button');
+                action.type = 'button';
+                action.className = `btn btn-small ${model.loaded ? 'btn-secondary' : 'btn-primary'}`;
+                const canUnload = model.loaded && status.server_running;
+                action.dataset.action = canUnload ? 'unload-lmstudio-model' : 'load-lmstudio-model';
+                action.dataset.modelKey = model.modelKey;
+                action.textContent = this.lmStudioBusy
+                    ? 'Подождите…'
+                    : canUnload ? 'Выгрузить' : model.loaded ? 'Запустить сервер' : 'Загрузить';
+                action.disabled = this.lmStudioBusy || (model.loaded && !model.modelId);
+                footer.append(architecture, action);
+                card.append(heading, path, footer);
+                grid.append(card);
+            });
+        }
+    },
+
+    async updateOpenCodeConfig() {
+        const buttons = document.querySelectorAll('[data-action="copy-opencode-config"]');
+        const snippet = document.getElementById('opencode-config');
+        const requestId = (this.openCodeConfigRequest || 0) + 1;
+        this.openCodeConfigRequest = requestId;
+        this.openCodeModels = null;
+        buttons.forEach(button => { button.disabled = true; });
+        if (snippet) snippet.textContent = window.FluxAiBotI18n.translate('Получаем список доступных моделей из FluxAiBot…');
+        const summary = document.getElementById('opencode-model-summary');
+        if (summary) {
+            summary.textContent = window.FluxAiBotI18n.translate('Проверяем модели…');
+            summary.className = 'mini-status';
+        }
+        try {
+            const payload = await TauriAPI.invoke('get_gateway_models');
+            const models = Array.isArray(payload.data)
+                ? payload.data
+                    .filter(model => typeof model.id === 'string' && model.id)
+                    .map(model => {
+                        const config = { name: model.name || model.id };
+                        if (Number.isSafeInteger(model.context_length) && model.context_length > 0) {
+                            config.limit = { context: model.context_length };
+                        }
+                        return [model.id, config];
+                    })
+                : [];
+            if (requestId !== this.openCodeConfigRequest) return;
+            if (!models.length) {
+                const message = window.FluxAiBotI18n.translate('Модели пока не запущены. Запустите GGUF или загрузите модель в Ollama / LM Studio.');
+                if (snippet) snippet.textContent = message;
+                if (summary) {
+                    summary.textContent = window.FluxAiBotI18n.translate('Нет запущенных моделей');
+                    summary.className = 'mini-status status-stopped';
+                }
+                return;
+            }
+            this.openCodeModels = Object.fromEntries(models);
+            if (snippet) snippet.textContent = JSON.stringify(this.buildOpenCodeConfig('<токен FluxAiBot>'), null, 2);
+            buttons.forEach(button => { button.disabled = false; });
+            if (summary) {
+                summary.className = 'mini-status online';
+                const counts = models.reduce((result, [id]) => {
+                    const source = id.startsWith('ollama:')
+                        ? 'Ollama'
+                        : id.startsWith('lmstudio:')
+                            ? 'LM Studio'
+                            : 'FluxAiBot';
+                    result[source] = (result[source] || 0) + 1;
+                    return result;
+                }, {});
+                const providers = Object.entries(counts).map(([source, count]) => `${source}: ${count}`).join(' · ');
+                summary.textContent = window.FluxAiBotI18n.translate(
+                    `Доступно моделей: ${models.length} · ${providers}`
+                );
+            }
+        } catch (error) {
+            if (requestId !== this.openCodeConfigRequest) return;
+            const message = window.FluxAiBotI18n.translate(
+                `Не удалось обновить модели: ${this.errorMessage(error)}`
+            );
+            if (snippet) snippet.textContent = message;
+            if (summary) {
+                summary.textContent = window.FluxAiBotI18n.translate('Ошибка обновления');
+                summary.className = 'mini-status status-stopped';
+            }
+            this.showMessage(message);
+        }
+    },
+
+    buildOpenCodeConfig(token) {
+        return {
+            $schema: 'https://opencode.ai/config.json',
+            providers: {
+                fluxaibot: {
+                    name: 'FluxAiBot (Ollama + LM Studio + local)',
+                    package: '@opencode/ai/providers/openai-compatible',
+                    settings: {
+                        baseURL: 'http://127.0.0.1:12345/v1'
+                    },
+                    headers: {
+                        Authorization: `Bearer ${token}`
+                    },
+                    models: this.openCodeModels || {}
+                }
+            },
+            mcp: {
+                servers: {
+                    'fluxaibot-memory': {
+                        type: 'remote',
+                        url: 'http://127.0.0.1:12345/mcp',
+                        oauth: false,
+                        codemode: false,
+                        headers: {
+                            Authorization: `Bearer ${token}`
+                        }
+                    }
+                }
+            }
+        };
+    },
+
+    async setRuntimeContextTokens(tokens) {
+        const select = document.getElementById('runtime-context-select');
+        const previous = String(this.status?.runtime_context_tokens || 8192);
+        try {
+            await TauriAPI.invoke('set_runtime_context_tokens', { tokens });
+            if (this.status) this.status.runtime_context_tokens = tokens;
+            const label = this.formatContextTokens(tokens);
+            this.showMessage(`Размер контекста сохранён: ${label}. Запустите модель, чтобы применить настройку.`, 'success');
+        } catch (error) {
+            if (select) select.value = previous;
+            this.showMessage(`Не удалось изменить размер контекста: ${this.errorMessage(error)}`);
+        }
+    },
+
+    async setRuntimeKvCache(mode) {
+        const select = document.getElementById('runtime-kv-select');
+        const previous = String(this.status?.runtime_kv_cache || 'auto');
+        try {
+            await TauriAPI.invoke('set_runtime_kv_cache', { mode });
+            if (this.status) this.status.runtime_kv_cache = mode;
+            this.showMessage('Режим KV-кэша сохранён. Он применится при следующем запуске модели.', 'success');
+        } catch (error) {
+            if (select) select.value = previous;
+            this.showMessage(`Не удалось изменить режим KV-кэша: ${this.errorMessage(error)}`);
+        }
+    },
+
+    formatContextTokens(tokens) {
+        const value = Number(tokens);
+        if (!Number.isFinite(value) || value <= 0) return '—';
+        const labels = {
+            8192: '8k',
+            32768: '32k',
+            65536: '64k',
+            131072: '128k',
+            200000: '200k',
+            262144: '256k',
+            1000000: '1M'
+        };
+        if (labels[value]) return labels[value];
+        if (value >= 1000000) return `${Number((value / 1000000).toFixed(1))}M`;
+        return `${Math.round(value / 1024)}k`;
+    },
+
+    async sendChatMessage() {
+        if (this.chat.busy) return;
+        const input = document.getElementById('chat-input');
+        const text = input.value.trim();
+        if (!text) return;
+        if (this.status?.runtime_state !== 'ready') {
+            this.showMessage('Сначала запустите модель на вкладке «Модели».');
+            return;
+        }
+        const empty = document.getElementById('chat-empty');
+        if (empty) empty.remove();
+        input.value = '';
+        this.chat.messages.push({ role: 'user', content: text });
+        this.renderChatMessage('user', text);
+
+        const assistant = this.renderChatMessage('assistant', '');
+        this.chat.busy = true;
+        this.chat.discard = false;
+        this.chat.controller = new AbortController();
+        this.updateChatControls('ready', this.status);
+
+        let assistantText = '';
+        let reasoningText = '';
+        try {
+            const token = await TauriAPI.invoke('get_api_token');
+            const response = await fetch(`${this.status.api_url}/v1/chat/completions`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`
+                },
+                body: JSON.stringify({
+                    model: 'fluxaibot:active',
+                    messages: this.chat.messages,
+                    stream: true
+                }),
+                signal: this.chat.controller.signal
+            });
+            if (!response.ok) {
+                const body = await response.text();
+                let detail = body;
+                try {
+                    const payload = JSON.parse(body);
+                    detail = payload.error?.message || body;
+                } catch (_) { /* keep raw body */ }
+                throw new Error(detail || `HTTP ${response.status}`);
+            }
+            if (!response.body) throw new Error('Браузер не поддерживает потоковый ответ.');
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop() ?? '';
+                for (const rawLine of lines) {
+                    const line = rawLine.trim();
+                    if (!line.startsWith('data:')) continue;
+                    const data = line.slice(5).trim();
+                    if (!data || data === '[DONE]') continue;
+                    let payload;
+                    try {
+                        payload = JSON.parse(data);
+                    } catch (_) {
+                        continue;
+                    }
+                    if (payload.error) {
+                        throw new Error(payload.error.message || 'Ошибка модели.');
+                    }
+                    const delta = payload.choices?.[0]?.delta || {};
+                    if (typeof delta.reasoning_content === 'string' && delta.reasoning_content) {
+                        reasoningText += delta.reasoning_content;
+                        assistant.setReasoning(reasoningText);
+                    }
+                    if (typeof delta.content === 'string' && delta.content) {
+                        assistantText += delta.content;
+                        assistant.setContent(assistantText);
+                    }
+                    this.scrollChatToBottom();
+                }
+            }
+            if (this.chat.discard) {
+                assistant.remove();
+            } else if (assistantText.trim()) {
+                this.chat.messages.push({ role: 'assistant', content: assistantText });
+                this.addLog('Ответ модели получен в чате.');
+            } else if (!reasoningText.trim()) {
+                assistant.remove();
+                this.showMessage('Модель вернула пустой ответ. Попробуйте другой запрос или модель.');
+            }
+            if (assistantText.trim() || reasoningText.trim()) {
+                this.showMessage('', 'success');
+            }
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                if (this.chat.discard) {
+                    assistant.remove();
+                } else if (assistantText.trim()) {
+                    this.chat.messages.push({ role: 'assistant', content: assistantText });
+                } else {
+                    assistant.remove();
+                }
+                this.showMessage('Генерация остановлена.', 'info');
+            } else {
+                assistant.remove();
+                this.showMessage(`Ошибка чата: ${this.errorMessage(error)}`);
+            }
+        } finally {
+            this.chat.busy = false;
+            this.chat.controller = null;
+            this.chat.discard = false;
+            this.updateChatControls(this.status?.runtime_state || 'stopped', this.status || {});
+            document.getElementById('chat-input')?.focus();
+        }
+    },
+
+    stopChatMessage() {
+        this.chat.controller?.abort();
+    },
+
+    clearChat() {
+        this.chat.discard = Boolean(this.chat.controller);
+        this.chat.controller?.abort();
+        this.chat.messages = [];
+        const container = document.getElementById('chat-messages');
+        if (!container) return;
+        const empty = document.createElement('div');
+        empty.className = 'chat-empty';
+        empty.id = 'chat-empty';
+        const title = document.createElement('strong');
+        title.textContent = 'Начните диалог';
+        const description = document.createElement('p');
+        description.textContent = 'Запустите модель и напишите сообщение. История хранится только в памяти этого окна.';
+        empty.append(title, description);
+        container.replaceChildren(empty);
+        this.updateChatControls(this.status?.runtime_state || 'stopped', this.status || {});
+    },
+
+    renderChatMessage(role, text) {
+        const container = document.getElementById('chat-messages');
+        const row = document.createElement('div');
+        row.className = `chat-message ${role}`;
+        const bubble = document.createElement('div');
+        bubble.className = 'chat-bubble';
+        const content = document.createElement('div');
+        content.className = 'chat-content';
+        content.textContent = text;
+        bubble.append(content);
+        row.append(bubble);
+        container.append(row);
+        this.scrollChatToBottom();
+        return {
+            row,
+            content,
+            reasoning: null,
+            setContent(value) {
+                content.textContent = value;
+            },
+            setReasoning(value) {
+                if (!this.reasoning) {
+                    this.reasoning = document.createElement('div');
+                    this.reasoning.className = 'chat-reasoning';
+                    bubble.append(this.reasoning);
+                }
+                this.reasoning.textContent = value;
+            },
+            remove() {
+                row.remove();
+            }
+        };
+    },
+
+    scrollChatToBottom() {
+        const container = document.getElementById('chat-messages');
+        if (container) container.scrollTop = container.scrollHeight;
+    },
+
+    async loadLmStudioModel(modelKey) {
+        if (!modelKey || this.lmStudioBusy) return;
+        this.lmStudioBusy = true;
+        this.renderLmStudio(this.lmStudio);
+        this.showLmStudioMessage('Оцениваем ресурсы и загружаем модель. Это может занять несколько минут.', 'info');
+        try {
+            const result = await TauriAPI.invoke('load_lm_studio_model', { modelKey });
+            const refreshed = await this.loadLmStudioStatus();
+            if (!refreshed) return;
+            const estimate = result?.estimate ? ` Оценка LM Studio: ${result.estimate}` : '';
+            this.showLmStudioMessage(`Модель загружена в LM Studio.${estimate}`, 'success');
+            this.addLog(`Модель ${result?.model?.displayName || modelKey} загружена в LM Studio.`);
+        } catch (error) {
+            this.showLmStudioMessage(`Не удалось загрузить модель: ${this.errorMessage(error)}`);
+        } finally {
+            this.lmStudioBusy = false;
+            if (this.lmStudio) this.renderLmStudio(this.lmStudio);
+        }
+    },
+
+    async unloadLmStudioModel(modelKey) {
+        if (!modelKey || this.lmStudioBusy) return;
+        this.lmStudioBusy = true;
+        this.renderLmStudio(this.lmStudio);
+        try {
+            await TauriAPI.invoke('unload_lm_studio_model', { modelKey });
+            const refreshed = await this.loadLmStudioStatus();
+            if (!refreshed) return;
+            this.showLmStudioMessage('Модель выгружена из LM Studio.', 'success');
+            this.addLog(`Модель ${modelKey} выгружена из LM Studio.`);
+        } catch (error) {
+            this.showLmStudioMessage(`Не удалось выгрузить модель: ${this.errorMessage(error)}`);
+        } finally {
+            this.lmStudioBusy = false;
+            if (this.lmStudio) this.renderLmStudio(this.lmStudio);
+        }
+    },
+
+    showLmStudioMessage(message, type = 'error') {
+        const element = document.getElementById('lmstudio-message');
+        element.textContent = message
+            ? window.FluxAiBotI18n.translate(message)
+            : '';
+        element.className = message ? `app-message ${type}` : 'app-message';
+        element.hidden = !message;
+    },
+
+    async copyOpenCodeConfig() {
+        try {
+            await this.updateOpenCodeConfig();
+            if (!this.openCodeModels || !Object.keys(this.openCodeModels).length) {
+                throw new Error('Сначала запустите хотя бы один локальный runtime и обновите каталог моделей.');
+            }
+            const token = await TauriAPI.invoke('get_api_token');
+            const text = JSON.stringify(this.buildOpenCodeConfig(token), null, 2);
+            await navigator.clipboard.writeText(text);
+            this.showLmStudioMessage('Конфигурация OpenCode с токеном FluxAiBot скопирована. Не передавайте её другим людям.', 'success');
+        } catch (error) {
+            this.showLmStudioMessage(`Не удалось скопировать конфигурацию: ${this.errorMessage(error)}`);
         }
     },
 
@@ -449,7 +1064,65 @@ const app = {
         }
     },
 
-    async searchHubModels() {
+    async downloadRecommendedModel(button) {
+        if (this.hubDownloadButton || this.hubDownloadPoll) {
+            this.showMessage('Дождитесь завершения текущей загрузки модели.');
+            return;
+        }
+        const originalText = button.textContent;
+        const repoId = button.dataset.repoId;
+        const quantization = button.dataset.variant;
+        const maxSizeGb = Number(button.dataset.maxSize);
+        button.disabled = true;
+        button.textContent = 'Проверяем модель…';
+        this.hubDownloadButton = button;
+        this.hubDownloadButtonText = originalText;
+
+        const search = document.getElementById('hub-search');
+        const maxSize = document.getElementById('hub-size-filter');
+        const purpose = document.getElementById('hub-purpose-filter');
+        const recommendedOnly = document.getElementById('hub-recommended-only');
+        search.value = repoId;
+        maxSize.value = String(maxSizeGb);
+        purpose.value = 'all';
+        recommendedOnly.checked = false;
+
+        try {
+            const result = await TauriAPI.invoke('search_huggingface_models', {
+                query: repoId,
+                maxSizeGb
+            });
+            if (!Array.isArray(result?.models)) {
+                throw new Error('Hugging Face вернул некорректный список моделей.');
+            }
+            const model = result.models.find(item => item.repo_id === repoId);
+            if (!model) {
+                throw new Error(`Официальный репозиторий ${repoId} не найден или недоступен.`);
+            }
+            const variant = model.variants.find(item =>
+                item.label.toUpperCase().includes(quantization)
+            );
+            if (!variant) {
+                throw new Error(`В репозитории ${repoId} не найден вариант ${quantization}.`);
+            }
+
+            this.hubModels = [model];
+            this.hubPreferredVariant = null;
+            this.renderHubModels();
+            await this.startHubDownload(model, variant, button, originalText);
+        } catch (error) {
+            button.disabled = false;
+            button.textContent = originalText;
+            if (this.hubDownloadButton === button) {
+                this.hubDownloadButton = null;
+                this.hubDownloadButtonText = null;
+            }
+            this.showMessage(`Не удалось скачать рекомендованную модель: ${this.errorMessage(error)}`);
+        }
+    },
+
+    async searchHubModels(preferredVariant = null) {
+        this.hubPreferredVariant = preferredVariant;
         const button = document.getElementById('hub-search-button');
         const query = document.getElementById('hub-search').value.trim();
         const maxSize = document.getElementById('hub-size-filter').value;
@@ -464,7 +1137,9 @@ const app = {
             if (!Array.isArray(result?.models)) {
                 throw new Error('Hugging Face вернул некорректный список моделей.');
             }
-            this.hubModels = result.models;
+            this.hubModels = preferredVariant
+                ? result.models.filter(model => model.repo_id === preferredVariant.repoId)
+                : result.models;
             const devices = Array.isArray(result.compute_devices) ? result.compute_devices : [];
             const gpuInfo = result.available_vram_bytes
                 ? ` · ${window.FluxAiBotI18n.translate(
@@ -511,10 +1186,14 @@ const app = {
         const grid = document.getElementById('hub-models-list');
         const recommendedOnly = document.getElementById('hub-recommended-only').checked;
         const purpose = document.getElementById('hub-purpose-filter').value;
-        const models = this.hubModels.filter(model =>
-            (!recommendedOnly || model.recommended_for_memory)
-            && (purpose === 'all' || model.purpose === purpose)
-        );
+        const seenRepositories = new Set();
+        const models = this.hubModels.filter(model => {
+            const key = String(model.repo_id || '').toLowerCase();
+            if (!key || seenRepositories.has(key)) return false;
+            seenRepositories.add(key);
+            return (!recommendedOnly || model.recommended_for_memory)
+                && (purpose === 'all' || model.purpose === purpose);
+        });
         const locale = window.FluxAiBotI18n.getLocale();
         const count = Number(models.length).toLocaleString(locale);
         const resultCountTemplate = purpose === 'coding'
@@ -572,11 +1251,12 @@ const app = {
             const status = document.createElement('span');
             status.className = `model-badge${model.recommended_for_memory ? '' : ' model-badge-warning'}`;
             status.textContent = model.recommended_for_memory ? 'Есть вариант по ОЗУ/VRAM*' : 'Может не поместиться';
-            head.append(status);
             const purposeBadge = document.createElement('span');
             purposeBadge.className = 'model-badge';
             purposeBadge.textContent = model.purpose === 'coding' ? 'Для кодинга*' : 'Универсальная';
-            head.append(purposeBadge);
+            const badges = document.createElement('div');
+            badges.className = 'hub-model-badges';
+            badges.append(status, purposeBadge);
 
             const description = document.createElement('p');
             description.className = 'hub-model-description';
@@ -612,6 +1292,12 @@ const app = {
                 );
                 variant.append(option);
             });
+            if (this.hubPreferredVariant?.repoId === model.repo_id) {
+                const preferredIndex = model.variants.findIndex(item =>
+                    item.label.toUpperCase().includes(this.hubPreferredVariant.quantization)
+                );
+                if (preferredIndex >= 0) variant.value = String(preferredIndex);
+            }
             const download = document.createElement('button');
             download.type = 'button';
             download.className = 'btn btn-primary btn-small';
@@ -622,7 +1308,7 @@ const app = {
             download.textContent = 'Скачать';
             controls.append(variant, download);
 
-            card.append(head, description, controls);
+            card.append(head, badges, description, controls);
             grid.append(card);
         });
     },
@@ -636,8 +1322,20 @@ const app = {
             this.showMessage('Не удалось определить вариант модели для скачивания.');
             return;
         }
+        await this.startHubDownload(model, selected, button, button.textContent);
+    },
+
+    async startHubDownload(model, selected, button, originalText) {
+        if (this.hubDownloadButton && this.hubDownloadButton !== button) {
+            button.disabled = false;
+            button.textContent = originalText;
+            this.showMessage('Дождитесь завершения текущей загрузки модели.');
+            return;
+        }
         button.disabled = true;
         button.textContent = 'Подготовка…';
+        this.hubDownloadButton = button;
+        this.hubDownloadButtonText = originalText;
         this.showHubDownloadProgress({
             state: 'preparing',
             repo_id: model.repo_id,
@@ -653,7 +1351,9 @@ const app = {
             this.pollHubDownload();
         } catch (error) {
             button.disabled = false;
-            button.textContent = 'Скачать';
+            button.textContent = originalText;
+            this.hubDownloadButton = null;
+            this.hubDownloadButtonText = null;
             document.getElementById('hub-download-progress').hidden = true;
             this.showMessage(`Не удалось начать загрузку: ${this.errorMessage(error)}`);
         }
@@ -668,6 +1368,16 @@ const app = {
                 if (['completed', 'cancelled', 'failed'].includes(progress.state)) {
                     window.clearInterval(this.hubDownloadPoll);
                     this.hubDownloadPoll = null;
+                    document.querySelectorAll('[data-action="download-hub-model"]').forEach(button => {
+                        button.disabled = false;
+                        button.textContent = 'Скачать';
+                    });
+                    if (this.hubDownloadButton) {
+                        this.hubDownloadButton.disabled = false;
+                        this.hubDownloadButton.textContent = this.hubDownloadButtonText || 'Скачать';
+                        this.hubDownloadButton = null;
+                        this.hubDownloadButtonText = null;
+                    }
                     if (progress.state === 'completed') {
                         this.showMessage('Модель загружена и добавлена в библиотеку.', 'success');
                         await this.loadStatus();
@@ -677,14 +1387,16 @@ const app = {
                     } else {
                         this.showMessage('Загрузка модели отменена.', 'success');
                     }
-                    document.querySelectorAll('[data-action="download-hub-model"]').forEach(button => {
-                        button.disabled = false;
-                        button.textContent = 'Скачать';
-                    });
                 }
             } catch (error) {
                 window.clearInterval(this.hubDownloadPoll);
                 this.hubDownloadPoll = null;
+                if (this.hubDownloadButton) {
+                    this.hubDownloadButton.disabled = false;
+                    this.hubDownloadButton.textContent = this.hubDownloadButtonText || 'Скачать';
+                    this.hubDownloadButton = null;
+                    this.hubDownloadButtonText = null;
+                }
                 this.showMessage(`Не удалось получить состояние загрузки: ${this.errorMessage(error)}`);
             }
         };
@@ -801,22 +1513,29 @@ const app = {
             footer.className = 'model-card-footer';
             const format = document.createElement('span');
             format.className = 'subtle-text';
-            format.textContent = 'GGUF';
+            const meta = ['GGUF'];
+            if (Number(model.context_length) > 0) {
+                meta.push(`${this.formatContextTokens(model.context_length)} ctx`);
+            }
+            if (model.architecture) meta.push(String(model.architecture));
+            format.textContent = meta.join(' · ');
             const start = document.createElement('button');
             start.type = 'button';
-            start.className = `btn btn-small ${active ? 'btn-secondary' : 'btn-primary'}`;
-            start.dataset.action = 'start-model';
-            start.dataset.modelId = model.id;
             const runtimeState = this.status?.runtime_state;
+            const switching = runtimeState === 'ready' && !active;
+            start.className = `btn btn-small ${active ? 'btn-secondary' : 'btn-primary'}`;
+            start.dataset.action = active ? 'stop-runtime' : switching ? 'switch-model' : 'start-model';
+            start.dataset.modelId = model.id;
             start.textContent = projector
                 ? 'Не запускается отдельно'
                 : active
-                    ? 'Активна'
-                    : runtimeState === 'ready'
-                        ? 'Остановите текущую модель'
-                        : 'Запустить';
-            start.disabled = projector || active
-                || ['ready', 'starting', 'loading', 'stopping'].includes(runtimeState);
+                    ? 'Остановить'
+                    : switching
+                        ? 'Переключить на эту'
+                        : ['starting', 'loading', 'stopping'].includes(runtimeState)
+                            ? 'Подождите…'
+                            : 'Запустить';
+            start.disabled = projector || ['starting', 'loading', 'stopping'].includes(runtimeState);
             footer.append(format, start);
             card.append(head, path);
             if (projector) card.append(note);
@@ -882,23 +1601,54 @@ const app = {
             this.addLog('Запуск модели завершился ошибкой.');
         } finally {
             await this.loadStatus();
+            await this.updateOpenCodeConfig();
         }
     },
 
-    async stopRuntime() {
-        const button = document.getElementById('btn-stop-dashboard');
-        button.disabled = true;
+    async switchModel(modelId, button) {
+        const model = this.models.find(item => item.id === modelId);
+        if (!model) {
+            this.showMessage('Модель больше не найдена в текущем списке. Просканируйте папку ещё раз.');
+            return;
+        }
+        if (button) {
+            button.disabled = true;
+            button.textContent = 'Переключение…';
+        }
+        this.showMessage('Останавливаем текущую модель…', 'info');
+        try {
+            await TauriAPI.invoke('stop_runtime');
+            this.showMessage('Запускаем выбранную модель…', 'info');
+            await TauriAPI.invoke('start_runtime', { modelId });
+            this.addLog(`Переключено на модель: ${model.display_name}.`);
+            this.showMessage(`Модель «${model.display_name}» запущена.`, 'success');
+        } catch (error) {
+            this.showMessage(`Не удалось переключить модель: ${this.errorMessage(error)}`);
+            this.addLog(`Переключение на модель ${model.display_name} завершилось ошибкой.`);
+        } finally {
+            await this.loadStatus();
+            await this.updateOpenCodeConfig();
+        }
+    },
+
+    async stopRuntime(button = document.getElementById('btn-stop-dashboard')) {
+        const dashboardButton = document.getElementById('btn-stop-dashboard');
+        if (dashboardButton) dashboardButton.disabled = true;
+        if (button) button.disabled = true;
         this.showMessage('');
         try {
             await TauriAPI.invoke('stop_runtime');
             this.addLog('Модель остановлена.');
             this.showMessage('Локальная модель остановлена.', 'success');
-            await this.loadStatus();
         } catch (error) {
             this.showMessage(`Не удалось остановить модель: ${this.errorMessage(error)}`);
         } finally {
+            await this.loadStatus();
+            await this.updateOpenCodeConfig();
             const state = this.status?.runtime_state;
-            button.disabled = !['ready', 'starting', 'loading'].includes(state);
+            if (dashboardButton) {
+                dashboardButton.disabled = !['ready', 'starting', 'loading'].includes(state);
+            }
         }
     },
 

@@ -13,9 +13,19 @@ impl LmStudioIntegrationAdapter {
     }
 
     fn detect_lm_studio(&self) -> Option<PathBuf> {
-        crate::platform::Platform::find_executable("lms")
-            .or_else(|| crate::platform::Platform::find_executable("lms.exe"))
+        find_lms_executable()
     }
+}
+
+pub fn find_lms_executable() -> Option<PathBuf> {
+    crate::platform::Platform::find_executable("lms")
+        .or_else(|| crate::platform::Platform::find_executable("lms.exe"))
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .map(|profile| profile.join(".lmstudio").join("bin").join("lms.exe"))
+                .filter(|path| path.is_file())
+        })
 }
 
 impl IntegrationAdapter for LmStudioIntegrationAdapter {
@@ -30,7 +40,8 @@ impl IntegrationAdapter for LmStudioIntegrationAdapter {
                 name: "chat".to_string(),
                 supported: false,
                 note: Some(
-                    "FluxAiBot only detects LM Studio; it does not manage its server".to_string(),
+                    "Model management is available in the LM Studio tab; inference has not been verified end to end"
+                        .to_string(),
                 ),
             },
             FeatureState {
@@ -64,7 +75,7 @@ impl IntegrationAdapter for LmStudioIntegrationAdapter {
                 protocol: None,
                 last_verified: None,
                 notes: Some(
-                    "Detection only. LM Studio server lifecycle is not managed by FluxAiBot."
+                    "The LM Studio tab uses the documented lms CLI to manage models. The existing server is never stopped automatically; inference is not yet verified end to end."
                         .to_string(),
                 ),
                 tier: CompatibilityTier::D,

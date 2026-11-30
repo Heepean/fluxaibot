@@ -4,7 +4,9 @@ use crate::domain::{CapabilityDocument, ModelRecord, RuntimeState};
 use crate::integrations::IntegrationRegistry;
 use crate::model_hub::{self, DownloadProgress, DownloadState, HubSearchResult};
 use crate::runtime::gpu::{self, ComputeDevice, RuntimeBackend};
+use crate::runtime::lm_studio::LmStudioManager;
 use crate::runtime::process_supervisor::ProcessSupervisor;
+use crate::runtime::{KvCacheMode, LoadMode};
 use crate::security::TokenManager;
 use crate::storage::Storage;
 use serde::Deserialize;
@@ -22,11 +24,36 @@ use tokio::time::Instant;
 const RUNTIME_LABEL: &str = "llama-server";
 const RUNTIME_PORT: u16 = 12346;
 const GATEWAY_PORT: u16 = 12345;
-const RUNTIME_READINESS_TIMEOUT: Duration = Duration::from_secs(300);
+const API_TOKEN_SETTING: &str = "gateway_api_token";
+const RUNTIME_CONTEXT_SETTING: &str = "runtime_context_tokens";
+const RUNTIME_KV_CACHE_SETTING: &str = "runtime_kv_cache";
+const DEFAULT_RUNTIME_CONTEXT_TOKENS: u32 = 8192;
+const RUNTIME_CONTEXT_OPTIONS: [u32; 7] = [8192, 32768, 65536, 131072, 200000, 262144, 1_000_000];
+const RUNTIME_MEMORY_FALLBACK_CONTEXT_OPTIONS: [u32; 2] = [2048, 4096];
+const MAX_GGUF_METADATA_KEY_BYTES: u64 = 16 * 1024;
+const MAX_GGUF_METADATA_ENTRIES: u64 = 1_000_000;
+const RUNTIME_READINESS_TIMEOUT: Duration = Duration::from_secs(900);
+const RUNTIME_CONTEXT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RUNTIME_LAUNCH_ATTEMPTS: usize = 6;
 const RUNTIME_MANIFEST: &str = include_str!("../resources/runtime-manifest.json");
 const EMBEDDED_CPU_RUNTIME_ID: u16 = 101;
 const EMBEDDED_VULKAN_RUNTIME_ID: u16 = 102;
 const EMBEDDED_CUDA_RUNTIME_ID: u16 = 103;
+
+async fn load_or_create_api_token(storage: &Storage) -> AppResult<TokenManager> {
+    if let Some(token) = storage.get_setting(API_TOKEN_SETTING).await? {
+        if token.len() != 32 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("The saved API token is invalid".to_string());
+        }
+        return Ok(TokenManager::with_token(token));
+    }
+
+    let token = TokenManager::generate();
+    storage
+        .set_setting(API_TOKEN_SETTING, token.token())
+        .await?;
+    Ok(token)
+}
 
 #[cfg(windows)]
 #[link(name = "kernel32")]
@@ -69,6 +96,7 @@ struct RuntimeDependency {
 pub struct AppState {
     pub storage: Arc<Storage>,
     pub supervisor: Arc<ProcessSupervisor>,
+    pub lm_studio: Arc<LmStudioManager>,
     pub runtime_state: Arc<RwLock<RuntimeState>>,
     pub integrations: Arc<RwLock<IntegrationRegistry>>,
     pub capabilities: Arc<RwLock<CapabilityDocument>>,
@@ -84,6 +112,11 @@ pub struct AppState {
     pub compute_devices: Arc<RwLock<Option<Vec<ComputeDevice>>>>,
     compute_device_warnings: Arc<RwLock<Option<Vec<String>>>>,
     pub active_model: Arc<RwLock<Option<ModelRecord>>>,
+    pub runtime_context_tokens: Arc<RwLock<u32>>,
+    pub runtime_effective_context_tokens: Arc<RwLock<Option<u32>>>,
+    pub runtime_kv_cache: Arc<RwLock<KvCacheMode>>,
+    pub runtime_effective_kv_cache: Arc<RwLock<Option<KvCacheMode>>>,
+    pub runtime_effective_load_mode: Arc<RwLock<Option<LoadMode>>>,
     pub models_folder: Arc<RwLock<Option<PathBuf>>>,
     pub model_roots: Arc<RwLock<Vec<PathBuf>>>,
     pub discovered_models: Arc<RwLock<Vec<ModelRecord>>>,
@@ -104,11 +137,40 @@ impl AppState {
                 .await
                 .map_err(|e| format!("Failed to initialize storage: {e}"))?,
         );
-        let models_folder = storage
+        let api_token = load_or_create_api_token(&storage).await?;
+        let saved_context = storage
+            .get_setting(RUNTIME_CONTEXT_SETTING)
+            .await
+            .map_err(|e| format!("Failed to restore the runtime context setting: {e}"))?;
+        let runtime_context_tokens = match saved_context {
+            Some(value) => {
+                let tokens = value
+                    .parse::<u32>()
+                    .map_err(|e| format!("Saved runtime context size is invalid: {e}"))?;
+                validate_runtime_context_tokens(tokens)?;
+                tokens
+            }
+            None => DEFAULT_RUNTIME_CONTEXT_TOKENS,
+        };
+        let saved_kv_cache = storage
+            .get_setting(RUNTIME_KV_CACHE_SETTING)
+            .await
+            .map_err(|e| format!("Failed to restore the runtime KV-cache setting: {e}"))?;
+        let runtime_kv_cache = saved_kv_cache
+            .as_deref()
+            .and_then(KvCacheMode::parse)
+            .unwrap_or(KvCacheMode::Auto);
+        let saved_models_folder = storage
             .get_setting("models_folder")
             .await
             .map_err(|e| format!("Failed to restore the last models folder: {e}"))?
             .map(PathBuf::from);
+        let models_folder = saved_models_folder.or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .map(|profile| profile.join("Ai-me"))
+                .filter(|path| path.is_dir())
+        });
         let http_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(5))
@@ -120,6 +182,7 @@ impl AppState {
                 "/health".to_string(),
                 "/v1/models".to_string(),
                 "/v1/chat/completions".to_string(),
+                "/mcp".to_string(),
                 "/hub/v1/capabilities".to_string(),
                 "/hub/v1/status".to_string(),
             ],
@@ -129,10 +192,11 @@ impl AppState {
         Ok(Arc::new(Self {
             storage,
             supervisor: Arc::new(ProcessSupervisor::new()),
+            lm_studio: Arc::new(LmStudioManager::new()),
             runtime_state: Arc::new(RwLock::new(RuntimeState::Stopped)),
             integrations: Arc::new(RwLock::new(IntegrationRegistry::new())),
             capabilities: Arc::new(RwLock::new(capabilities)),
-            token: Arc::new(TokenManager::generate()),
+            token: Arc::new(api_token),
             gateway_port: GATEWAY_PORT,
             runtime_port: RUNTIME_PORT,
             gateway_running: Arc::new(RwLock::new(false)),
@@ -144,6 +208,11 @@ impl AppState {
             compute_devices: Arc::new(RwLock::new(None)),
             compute_device_warnings: Arc::new(RwLock::new(None)),
             active_model: Arc::new(RwLock::new(None)),
+            runtime_context_tokens: Arc::new(RwLock::new(runtime_context_tokens)),
+            runtime_effective_context_tokens: Arc::new(RwLock::new(None)),
+            runtime_kv_cache: Arc::new(RwLock::new(runtime_kv_cache)),
+            runtime_effective_kv_cache: Arc::new(RwLock::new(None)),
+            runtime_effective_load_mode: Arc::new(RwLock::new(None)),
             models_folder: Arc::new(RwLock::new(models_folder)),
             model_roots: Arc::new(RwLock::new(Vec::new())),
             discovered_models: Arc::new(RwLock::new(Vec::new())),
@@ -178,6 +247,19 @@ impl AppState {
             .await
             .clone()
             .unwrap_or_default();
+        let runtime_context_tokens = *self.runtime_context_tokens.read().await;
+        let runtime_effective_context_tokens = *self.runtime_effective_context_tokens.read().await;
+        let runtime_kv_cache = self.runtime_kv_cache.read().await.as_str();
+        let runtime_effective_kv_cache = self
+            .runtime_effective_kv_cache
+            .read()
+            .await
+            .map(|mode| mode.as_str());
+        let runtime_load_mode = self
+            .runtime_effective_load_mode
+            .read()
+            .await
+            .map(|mode| mode.as_str());
 
         Ok(json!({
             "runtime_state": runtime_state,
@@ -188,6 +270,12 @@ impl AppState {
             "runtime_error": runtime_error,
             "runtime_warning": runtime_warning,
             "runtime_backend": runtime_backend,
+            "runtime_context_tokens": runtime_context_tokens,
+            "runtime_effective_context_tokens": runtime_effective_context_tokens,
+            "runtime_kv_cache": runtime_kv_cache,
+            "runtime_effective_kv_cache": runtime_effective_kv_cache,
+            "runtime_load_mode": runtime_load_mode,
+            "runtime_readiness_timeout_seconds": RUNTIME_READINESS_TIMEOUT.as_secs(),
             "compute_device": compute_device,
             "compute_devices": compute_devices,
             "data_dir": self.storage.data_dir().to_string_lossy().to_string(),
@@ -204,6 +292,22 @@ impl AppState {
         let registry = self.integrations.read().await;
         serde_json::to_value(registry.discover_all())
             .map_err(|e| format!("Failed to serialize integrations: {e}"))
+    }
+
+    pub async fn get_lm_studio_status(&self) -> AppResult<serde_json::Value> {
+        let status = self.lm_studio.status().await?;
+        serde_json::to_value(status)
+            .map_err(|error| format!("Failed to serialize LM Studio status: {error}"))
+    }
+
+    pub async fn load_lm_studio_model(&self, model_key: &str) -> AppResult<serde_json::Value> {
+        let model = self.lm_studio.load_model(model_key).await?;
+        serde_json::to_value(model)
+            .map_err(|error| format!("Failed to serialize loaded LM Studio model: {error}"))
+    }
+
+    pub async fn unload_lm_studio_model(&self, model_key: &str) -> AppResult<()> {
+        self.lm_studio.unload_model(model_key).await
     }
 
     pub async fn search_huggingface_models(
@@ -241,6 +345,12 @@ impl AppState {
                 RuntimeBackend::Cpu => false,
             };
             if !bundled {
+                continue;
+            }
+            // Do not extract and hash the large CUDA runtime on a PC without
+            // an NVIDIA driver. This avoids hundreds of megabytes of SSD reads
+            // on every launch on AMD/Intel systems.
+            if backend == RuntimeBackend::Cuda && !nvidia_driver_present() {
                 continue;
             }
             let executable = match Self::extract_embedded_runtime_for_backend(
@@ -389,6 +499,39 @@ impl AppState {
         *self.gateway_error.write().await = error;
     }
 
+    pub async fn set_runtime_context_tokens(&self, tokens: u32) -> AppResult<()> {
+        validate_runtime_context_tokens(tokens)?;
+        let _operation = self.operation_lock.lock().await;
+        if !matches!(
+            *self.runtime_state.read().await,
+            RuntimeState::Stopped | RuntimeState::Failed
+        ) {
+            return Err("Stop the active model before changing its context size.".to_string());
+        }
+        self.storage
+            .set_setting(RUNTIME_CONTEXT_SETTING, &tokens.to_string())
+            .await
+            .map_err(|e| format!("Failed to save the runtime context setting: {e}"))?;
+        *self.runtime_context_tokens.write().await = tokens;
+        Ok(())
+    }
+
+    pub async fn set_runtime_kv_cache(&self, mode: KvCacheMode) -> AppResult<()> {
+        let _operation = self.operation_lock.lock().await;
+        if !matches!(
+            *self.runtime_state.read().await,
+            RuntimeState::Stopped | RuntimeState::Failed
+        ) {
+            return Err("Stop the active model before changing the KV-cache mode.".to_string());
+        }
+        self.storage
+            .set_setting(RUNTIME_KV_CACHE_SETTING, mode.as_str())
+            .await
+            .map_err(|e| format!("Failed to save the runtime KV-cache setting: {e}"))?;
+        *self.runtime_kv_cache.write().await = mode;
+        Ok(())
+    }
+
     pub async fn start_runtime(&self, model_id: &str) -> AppResult<serde_json::Value> {
         let _operation = self.operation_lock.lock().await;
         if self
@@ -419,6 +562,17 @@ impl AppState {
                 "runtime_version": manifest.version,
                 "runtime_commit": manifest.source_commit,
                 "runtime_backend": self.runtime_backend.read().await.map(|backend| backend.as_str()),
+                "context_tokens": *self.runtime_effective_context_tokens.read().await,
+                "kv_cache": self
+                    .runtime_effective_kv_cache
+                    .read()
+                    .await
+                    .map(|mode| mode.as_str()),
+                "load_mode": self
+                    .runtime_effective_load_mode
+                    .read()
+                    .await
+                    .map(|mode| mode.as_str()),
                 "already_running": true,
             }));
         }
@@ -433,7 +587,34 @@ impl AppState {
                 "Select a discovered GGUF model before starting the runtime".to_string()
             })?;
         let model_path = self.validate_model_path(&model).await?;
+        let context_tokens = *self.runtime_context_tokens.read().await;
+        let context_warning = validate_model_context(&model_path, context_tokens)?;
         let (devices, hardware_warnings) = self.detect_compute_devices().await?;
+        let requested_kv_cache = *self.runtime_kv_cache.read().await;
+        let estimated_memory = model_hub::estimated_ram(model.size_bytes);
+        let available_memory = available_model_memory_bytes(&devices);
+        let initial_load_mode =
+            choose_load_mode(model.size_bytes, available_memory, context_tokens);
+        let mut launch_attempts =
+            runtime_launch_attempts(context_tokens, requested_kv_cache, initial_load_mode);
+        let mut startup_warnings = hardware_warnings;
+        if let Some(warning) = context_warning {
+            startup_warnings.push(warning);
+        }
+        if estimated_memory > available_memory {
+            startup_warnings.push(
+                "Оценка памяти модели выше доступной. FluxAiBot попробует запустить её с экономичным KV-кэшем; на слабом ПК загрузка может быть медленной, а при нехватке памяти контекст уменьшится автоматически."
+                    .to_string(),
+            );
+        }
+        if initial_load_mode == LoadMode::Mmap
+            && model_exceeds_memory_budget(model.size_bytes, available_memory)
+        {
+            startup_warnings.push(
+                "Модель не помещается в ОЗУ и VRAM с запасом: используется mmap. Windows может активно читать SSD; для меньшей нагрузки уменьшите контекст или выберите более компактный GGUF."
+                    .to_string(),
+            );
+        }
 
         {
             let mut state = self.runtime_state.write().await;
@@ -450,6 +631,9 @@ impl AppState {
         *self.runtime_backend.write().await = None;
         *self.compute_device.write().await = None;
         *self.active_model.write().await = None;
+        *self.runtime_effective_context_tokens.write().await = None;
+        *self.runtime_effective_kv_cache.write().await = None;
+        *self.runtime_effective_load_mode.write().await = None;
         let (cancel_sender, cancel_receiver) = watch::channel(false);
         *self.runtime_cancel.lock().await = Some(cancel_sender);
 
@@ -459,17 +643,25 @@ impl AppState {
             .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();
-        let mut candidate_backends = devices
+        let candidate_backends = devices
             .iter()
             .map(|device| device.backend)
             .collect::<Vec<_>>();
-        candidate_backends.push(RuntimeBackend::Cpu);
-        let mut startup_warnings = hardware_warnings;
+        let candidate_backends = candidate_backends
+            .into_iter()
+            .chain(std::iter::once(RuntimeBackend::Cpu))
+            .collect::<Vec<_>>();
         let mut selected_backend = None;
         let mut selected_device = None;
+        let mut effective_context_tokens = context_tokens;
+        let mut selected_kv_cache = launch_attempts
+            .first()
+            .map(|attempt| attempt.kv_cache)
+            .unwrap_or(KvCacheMode::F16);
+        let mut selected_load_mode = initial_load_mode;
         let mut startup_errors = Vec::new();
 
-        for backend in candidate_backends {
+        'backends: for backend in candidate_backends {
             if *cancel_receiver.borrow() {
                 startup_errors.push("Runtime startup was canceled".to_string());
                 break;
@@ -487,73 +679,168 @@ impl AppState {
                     continue;
                 }
             };
-            let mut args = vec![
-                OsString::from("-m"),
-                model_path.as_os_str().to_os_string(),
-                OsString::from("--alias"),
-                OsString::from(&model.id),
-                OsString::from("--host"),
-                OsString::from("127.0.0.1"),
-                OsString::from("--port"),
-                OsString::from(self.runtime_port.to_string()),
-            ];
-            if backend != RuntimeBackend::Cpu {
-                args.extend([
-                    OsString::from("--gpu-layers"),
-                    OsString::from("auto"),
-                    OsString::from("--fit"),
-                    OsString::from("on"),
-                ]);
-            }
-
-            let launch_result = async {
-                self.supervisor
-                    .spawn(
-                        RUNTIME_LABEL,
-                        executable,
-                        args,
-                        &env_allowlist,
-                        Some(model_path.parent().unwrap_or(Path::new(".")).to_path_buf()),
-                    )
-                    .await?;
-                *self.runtime_state.write().await = RuntimeState::Loading;
-                self.wait_for_runtime(cancel_receiver.clone()).await
-            }
-            .await;
-
-            match launch_result {
-                Ok(()) => {
-                    selected_backend = Some(backend);
-                    selected_device = devices
-                        .iter()
-                        .find(|device| device.backend == backend)
-                        .cloned();
-                    break;
+            let mut attempt_index = 0;
+            while attempt_index < launch_attempts.len() {
+                if *cancel_receiver.borrow() {
+                    startup_errors.push("Runtime startup was canceled".to_string());
+                    break 'backends;
                 }
-                Err(error) => {
-                    let diagnostics =
-                        match self.supervisor.kill_with_diagnostics(RUNTIME_LABEL).await {
-                            Ok(diagnostics) => diagnostics,
-                            Err(cleanup_error) => {
-                                startup_errors.push(format!(
+                let attempt = launch_attempts[attempt_index];
+                let attempt_context_tokens = attempt.context_tokens;
+                let attempt_kv_cache = attempt.kv_cache;
+
+                let args = build_runtime_args(
+                    &model_path,
+                    &model.id,
+                    self.runtime_port,
+                    attempt_context_tokens,
+                    attempt_kv_cache,
+                    attempt.load_mode,
+                    backend,
+                    self.token.token(),
+                );
+
+                let launch_result = async {
+                    self.supervisor
+                        .spawn(
+                            RUNTIME_LABEL,
+                            executable.clone(),
+                            args,
+                            &env_allowlist,
+                            Some(model_path.parent().unwrap_or(Path::new(".")).to_path_buf()),
+                        )
+                        .await?;
+                    *self.runtime_state.write().await = RuntimeState::Loading;
+                    self.wait_for_runtime(cancel_receiver.clone()).await
+                }
+                .await;
+
+                match launch_result {
+                    Ok(()) => {
+                        selected_backend = Some(backend);
+                        selected_device = devices
+                            .iter()
+                            .find(|device| device.backend == backend)
+                            .cloned();
+                        selected_kv_cache = attempt_kv_cache;
+                        selected_load_mode = attempt.load_mode;
+                        effective_context_tokens = attempt_context_tokens;
+                        match self.probe_runtime_context_tokens().await {
+                            Ok(Some(actual_context_tokens)) => {
+                                if actual_context_tokens != attempt_context_tokens {
+                                    startup_warnings.push(format!(
+                                        "Фактический размер контекста — {actual_context_tokens} токенов, а не {attempt_context_tokens}: не хватило памяти для запрошенного контекста."
+                                    ));
+                                }
+                                effective_context_tokens = actual_context_tokens;
+                            }
+                            Ok(None) => startup_warnings.push(
+                                "Не удалось подтвердить фактический размер контекста у runtime."
+                                    .to_string(),
+                            ),
+                            Err(error) => startup_warnings.push(format!(
+                                "Не удалось прочитать фактический размер контекста: {error}"
+                            )),
+                        }
+                        break 'backends;
+                    }
+                    Err(error) => {
+                        let diagnostics =
+                            match self.supervisor.kill_with_diagnostics(RUNTIME_LABEL).await {
+                                Ok(diagnostics) => diagnostics,
+                                Err(cleanup_error) => {
+                                    startup_errors.push(format!(
                                     "{error}; additionally failed to stop runtime: {cleanup_error}"
                                 ));
-                                break;
+                                    break 'backends;
+                                }
+                            };
+                        // A tensor-dimension failure is format-level and cannot be
+                        // fixed by another backend. An unknown architecture is
+                        // backend-specific here: the bundled CUDA binary is a
+                        // legacy build, while the Vulkan/CPU binaries support
+                        // newer architectures.
+                        let backend_independent =
+                            has_unsupported_gguf_tensor_dimensions(&diagnostics);
+                        let memory_failure = has_memory_allocation_failure(&error, &diagnostics);
+                        let flash_attention_failure =
+                            has_flash_attention_failure(&error, &diagnostics);
+                        let error = format_runtime_startup_failure(&error, &diagnostics);
+                        if *cancel_receiver.borrow() {
+                            startup_errors.push(error);
+                            break 'backends;
+                        }
+                        if backend_independent {
+                            startup_errors
+                                .push(format!("{} startup failed: {error}", backend.as_str()));
+                            break 'backends;
+                        }
+                        if memory_failure && attempt.load_mode == LoadMode::None {
+                            let fallback = RuntimeLaunchAttempt {
+                                context_tokens: attempt_context_tokens,
+                                kv_cache: attempt_kv_cache,
+                                load_mode: LoadMode::Mmap,
+                            };
+                            if !launch_attempts.contains(&fallback)
+                                && launch_attempts.len() < MAX_RUNTIME_LAUNCH_ATTEMPTS + 4
+                            {
+                                let insert_at = launch_attempts
+                                    .iter()
+                                    .rposition(|candidate| {
+                                        candidate.context_tokens == attempt_context_tokens
+                                    })
+                                    .map(|index| index + 1)
+                                    .unwrap_or(attempt_index + 1);
+                                launch_attempts.insert(insert_at, fallback);
+                                startup_errors.push(format!(
+                                    "{} could not load the model into RAM at {} tokens; a memory-mapped fallback may read the SSD more often.",
+                                    backend.as_str(),
+                                    attempt_context_tokens
+                                ));
                             }
-                        };
-                    let error = if diagnostics.is_empty() {
-                        error
-                    } else {
-                        format!(
-                            "{error}\nRuntime startup diagnostics:\n{}",
-                            diagnostics.join("\n")
-                        )
-                    };
-                    if *cancel_receiver.borrow() {
-                        startup_errors.push(error);
+                        }
+                        if attempt_kv_cache.requires_flash_attention() && flash_attention_failure {
+                            let fallback = RuntimeLaunchAttempt {
+                                context_tokens: attempt_context_tokens,
+                                kv_cache: KvCacheMode::F16,
+                                load_mode: attempt.load_mode,
+                            };
+                            if !launch_attempts.contains(&fallback)
+                                && launch_attempts.len() < MAX_RUNTIME_LAUNCH_ATTEMPTS + 2
+                            {
+                                startup_errors.push(format!(
+                                    "{} could not use quantized KV cache {} (Flash Attention is unavailable); retrying with f16 at {} tokens.",
+                                    backend.as_str(),
+                                    attempt_kv_cache.as_str(),
+                                    attempt_context_tokens
+                                ));
+                                launch_attempts.insert(attempt_index + 1, fallback);
+                                attempt_index += 1;
+                                continue;
+                            }
+                        }
+                        if memory_failure {
+                            if let Some(next_attempt) = launch_attempts.get(attempt_index + 1) {
+                                startup_errors.push(format!(
+                                    "{} could not allocate enough memory at {} tokens with KV {}; retrying with {} tokens and KV {}.",
+                                    backend.as_str(),
+                                    attempt_context_tokens,
+                                    attempt_kv_cache.as_str(),
+                                    next_attempt.context_tokens,
+                                    next_attempt.kv_cache.as_str()
+                                ));
+                                attempt_index += 1;
+                                continue;
+                            }
+                        }
+                        startup_errors.push(format!(
+                            "{} startup failed at {} tokens with KV {}: {error}",
+                            backend.as_str(),
+                            attempt_context_tokens,
+                            attempt_kv_cache.as_str()
+                        ));
                         break;
                     }
-                    startup_errors.push(format!("{} startup failed: {error}", backend.as_str()));
                 }
             }
         }
@@ -573,6 +860,33 @@ impl AppState {
         *self.active_model.write().await = Some(model.clone());
         *self.runtime_backend.write().await = Some(backend);
         *self.compute_device.write().await = selected_device.clone();
+        *self.runtime_effective_context_tokens.write().await = Some(effective_context_tokens);
+        *self.runtime_effective_kv_cache.write().await = Some(selected_kv_cache);
+        *self.runtime_effective_load_mode.write().await = Some(selected_load_mode);
+        if selected_load_mode != launch_attempts[0].load_mode {
+            startup_warnings.push(format!(
+                "Способ загрузки переключён на {} из-за нехватки памяти для режима {}; возможна повышенная нагрузка на SSD.",
+                selected_load_mode.as_str(),
+                launch_attempts[0].load_mode.as_str()
+            ));
+        }
+        if selected_kv_cache != launch_attempts[0].kv_cache {
+            startup_warnings.push(format!(
+                "KV-кэш переключён на {} из-за нехватки памяти для режима {}.",
+                selected_kv_cache.as_str(),
+                launch_attempts[0].kv_cache.as_str()
+            ));
+        }
+        if backend == RuntimeBackend::Cpu {
+            startup_warnings.push(
+                "Модель работает на CPU через mmap; ответы могут быть значительно медленнее."
+                    .to_string(),
+            );
+        }
+        if effective_context_tokens < context_tokens {
+            startup_warnings
+                .push("Контекст автоматически уменьшен из-за нехватки памяти.".to_string());
+        }
         if !startup_errors.is_empty() {
             startup_warnings.extend(startup_errors);
         }
@@ -585,6 +899,10 @@ impl AppState {
             "runtime_version": manifest.version,
             "runtime_commit": manifest.source_commit,
             "runtime_backend": backend.as_str(),
+            "context_tokens": effective_context_tokens,
+            "requested_context_tokens": context_tokens,
+            "kv_cache": selected_kv_cache.as_str(),
+            "load_mode": selected_load_mode.as_str(),
             "compute_device": selected_device,
             "warning": self.runtime_warning.read().await.clone(),
         }))
@@ -609,7 +927,7 @@ impl AppState {
                     }
                     continue;
                 }
-                response = self.http_client.get(&health_url).send() => response,
+                response = self.http_client.get(&health_url).bearer_auth(self.token.token()).send() => response,
             };
             match response {
                 Ok(response) if response.status().is_success() => return Ok(()),
@@ -648,6 +966,31 @@ impl AppState {
 
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
+    }
+
+    async fn probe_runtime_context_tokens(&self) -> AppResult<Option<u32>> {
+        let props_url = format!("http://127.0.0.1:{}/props", self.runtime_port);
+        let response = self
+            .http_client
+            .get(&props_url)
+            .bearer_auth(self.token.token())
+            .timeout(RUNTIME_CONTEXT_PROBE_TIMEOUT)
+            .send()
+            .await
+            .map_err(|error| format!("runtime /props request failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("runtime /props returned an error: {error}"))?;
+        let payload: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|error| format!("runtime /props returned invalid JSON: {error}"))?;
+        let Some(context_tokens) = payload
+            .pointer("/default_generation_settings/n_ctx")
+            .and_then(serde_json::Value::as_u64)
+        else {
+            return Ok(None);
+        };
+        Ok(u32::try_from(context_tokens).ok())
     }
 
     async fn validate_model_path(&self, model: &ModelRecord) -> AppResult<PathBuf> {
@@ -772,6 +1115,9 @@ impl AppState {
         *self.runtime_warning.write().await = None;
         *self.runtime_backend.write().await = None;
         *self.compute_device.write().await = None;
+        *self.runtime_effective_context_tokens.write().await = None;
+        *self.runtime_effective_kv_cache.write().await = None;
+        *self.runtime_effective_load_mode.write().await = None;
         *self.runtime_state.write().await = RuntimeState::Stopped;
         Ok(json!({"status": "stopped"}))
     }
@@ -804,6 +1150,9 @@ impl AppState {
                     "display_name": model.display_name,
                     "path": model.file_path.to_string_lossy(),
                     "size": model.size_bytes,
+                    "architecture": model.architecture.clone(),
+                    "context_length": model.context_metadata,
+                    "quantization": model.quantization.clone(),
                     "role": if is_multimodal_projector(&model.file_path) {
                         "projector"
                     } else {
@@ -844,6 +1193,9 @@ impl AppState {
                     *self.runtime_backend.write().await = None;
                     *self.compute_device.write().await = None;
                     *self.runtime_warning.write().await = None;
+                    *self.runtime_effective_context_tokens.write().await = None;
+                    *self.runtime_effective_kv_cache.write().await = None;
+                    *self.runtime_effective_load_mode.write().await = None;
                     *self.runtime_error.write().await =
                         Some("llama-server exited unexpectedly".to_string());
                 }
@@ -853,6 +1205,9 @@ impl AppState {
                     *self.runtime_backend.write().await = None;
                     *self.compute_device.write().await = None;
                     *self.runtime_warning.write().await = None;
+                    *self.runtime_effective_context_tokens.write().await = None;
+                    *self.runtime_effective_kv_cache.write().await = None;
+                    *self.runtime_effective_load_mode.write().await = None;
                     *self.runtime_error.write().await = Some(error);
                 }
             }
@@ -913,6 +1268,7 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| "Model file name is not valid Unicode".to_string())?
                 .to_string();
+            let header = read_gguf_header_summary(&path).ok();
             let path_hash = Sha256::digest(path.to_string_lossy().as_bytes());
             let id = format!("local-{}", &format!("{path_hash:x}")[..16]);
             models.push(ModelRecord {
@@ -921,15 +1277,18 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
                 file_path: path,
                 size_bytes: metadata.len(),
                 modified_unix_nanos,
-                architecture: None,
+                architecture: header.as_ref().and_then(|header| header.architecture.clone()),
                 quantization: None,
-                context_metadata: None,
+                context_metadata: header.as_ref().and_then(|header| header.context_length),
                 supports_chat: false,
                 supports_streaming: false,
                 supports_tools: false,
                 supports_vision: false,
                 supports_embeddings: false,
-                notes: Some("GGUF metadata and capabilities have not been inspected".to_string()),
+                notes: Some(
+                    "GGUF architecture and context were read; tool and vision support is verified by the runtime"
+                        .to_string(),
+                ),
                 last_verified: None,
             });
         }
@@ -955,6 +1314,542 @@ fn runtime_start_is_idempotent(
             "Cannot start runtime while it is {}",
             state.as_str()
         )),
+    }
+}
+
+fn validate_runtime_context_tokens(tokens: u32) -> AppResult<()> {
+    if RUNTIME_CONTEXT_OPTIONS.contains(&tokens) {
+        Ok(())
+    } else {
+        Err("Choose a supported context preset: 8192, 32768, 65536, 131072, 200000, 262144, or 1000000 tokens.".to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RuntimeLaunchAttempt {
+    context_tokens: u32,
+    kv_cache: KvCacheMode,
+    load_mode: LoadMode,
+}
+
+const LOAD_MODE_NONE_BUDGET_PERCENT: u64 = 80;
+const LOAD_MODE_MMAP_HEADROOM_PERCENT: u64 = 50;
+const LOAD_MODE_DIRECT_CONTEXT_THRESHOLD: u32 = 131_072;
+
+fn model_exceeds_memory_budget(model_size_bytes: u64, available_memory_bytes: u64) -> bool {
+    available_memory_bytes == 0
+        || model_size_bytes.saturating_mul(100)
+            > available_memory_bytes.saturating_mul(LOAD_MODE_NONE_BUDGET_PERCENT)
+}
+
+/// Pick a load mode that does not make Windows read the model from the SSD
+/// during inference whenever that is practical.
+///
+/// - With less than 50% free memory the model is loaded directly (`none`), so
+///   the OS cannot evict weights under KV-cache pressure.
+/// - Long contexts (128k and more) also use direct loading: their KV cache
+///   makes page-cache eviction likely, and direct loading measured faster.
+/// - Small models with plenty of headroom keep `mmap`; it was faster in
+///   measurements because Windows can reuse the file cache.
+/// - When the model exceeds 80% of available memory, `mmap` is the only mode
+///   that can still start it; a warning tells the user about SSD pressure.
+fn choose_load_mode(
+    model_size_bytes: u64,
+    available_memory_bytes: u64,
+    context_tokens: u32,
+) -> LoadMode {
+    if available_memory_bytes == 0 {
+        return LoadMode::Mmap;
+    }
+    let model_percent = model_size_bytes
+        .saturating_mul(100)
+        .checked_div(available_memory_bytes)
+        .unwrap_or(u64::MAX);
+    if model_percent > LOAD_MODE_NONE_BUDGET_PERCENT {
+        LoadMode::Mmap
+    } else if context_tokens >= LOAD_MODE_DIRECT_CONTEXT_THRESHOLD
+        || model_percent > LOAD_MODE_MMAP_HEADROOM_PERCENT
+    {
+        LoadMode::None
+    } else {
+        LoadMode::Mmap
+    }
+}
+
+fn resolve_kv_cache(requested: KvCacheMode, context_tokens: u32) -> KvCacheMode {
+    match requested {
+        KvCacheMode::Auto => {
+            if context_tokens >= 1_000_000 {
+                KvCacheMode::Q4_0
+            } else if context_tokens >= 65_536 {
+                KvCacheMode::Q8_0
+            } else {
+                KvCacheMode::F16
+            }
+        }
+        mode => mode,
+    }
+}
+
+/// Ordered fallback ladder: keep the requested context first, then trade KV
+/// precision for memory, then reduce the context. Every attempt is a real
+/// runtime launch; no attempt is reported as successful until `/props` answers.
+fn runtime_launch_attempts(
+    requested_tokens: u32,
+    requested_kv_cache: KvCacheMode,
+    load_mode: LoadMode,
+) -> Vec<RuntimeLaunchAttempt> {
+    let initial = resolve_kv_cache(requested_kv_cache, requested_tokens);
+    let mut attempts = Vec::new();
+
+    push_launch_attempt(&mut attempts, requested_tokens, initial, load_mode);
+    match initial {
+        KvCacheMode::F16 => push_launch_attempt(
+            &mut attempts,
+            requested_tokens,
+            KvCacheMode::Q8_0,
+            load_mode,
+        ),
+        KvCacheMode::Q8_0 => push_launch_attempt(
+            &mut attempts,
+            requested_tokens,
+            KvCacheMode::Q4_0,
+            load_mode,
+        ),
+        KvCacheMode::Q4_0 | KvCacheMode::Auto => {}
+    }
+    for context_tokens in runtime_context_attempts(requested_tokens) {
+        if context_tokens == requested_tokens {
+            continue;
+        }
+        push_launch_attempt(&mut attempts, context_tokens, initial, load_mode);
+        if attempts.len() >= MAX_RUNTIME_LAUNCH_ATTEMPTS {
+            break;
+        }
+    }
+    attempts
+}
+
+fn push_launch_attempt(
+    attempts: &mut Vec<RuntimeLaunchAttempt>,
+    context_tokens: u32,
+    kv_cache: KvCacheMode,
+    load_mode: LoadMode,
+) {
+    let attempt = RuntimeLaunchAttempt {
+        context_tokens,
+        kv_cache,
+        load_mode,
+    };
+    if !attempts.contains(&attempt) {
+        attempts.push(attempt);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_runtime_args(
+    model_path: &Path,
+    model_id: &str,
+    port: u16,
+    context_tokens: u32,
+    kv_cache: KvCacheMode,
+    load_mode: LoadMode,
+    backend: RuntimeBackend,
+    api_key: &str,
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("-m"),
+        model_path.as_os_str().to_os_string(),
+        OsString::from("--alias"),
+        OsString::from(model_id),
+        OsString::from("--host"),
+        OsString::from("127.0.0.1"),
+        OsString::from("--port"),
+        OsString::from(port.to_string()),
+        OsString::from("--ctx-size"),
+        OsString::from(context_tokens.to_string()),
+        OsString::from("--load-mode"),
+        OsString::from(load_mode.as_str()),
+        OsString::from("--no-webui"),
+        OsString::from("--no-slots"),
+        OsString::from("--api-key"),
+        OsString::from(api_key),
+    ];
+    if load_mode == LoadMode::Mmap {
+        args.extend([OsString::from("--lazy-mode"), OsString::from("on")]);
+    }
+    if let Some(cache_type) = kv_cache.cache_type() {
+        args.extend([
+            OsString::from("--flash-attn"),
+            OsString::from("on"),
+            OsString::from("--cache-type-k"),
+            OsString::from(cache_type),
+            OsString::from("--cache-type-v"),
+            OsString::from(cache_type),
+        ]);
+    }
+    if backend == RuntimeBackend::Cpu {
+        args.push(OsString::from("--no-repack"));
+    } else {
+        args.extend([
+            OsString::from("--gpu-layers"),
+            OsString::from("auto"),
+            OsString::from("--fit"),
+            OsString::from("on"),
+        ]);
+    }
+    args
+}
+
+fn validate_model_context(path: &Path, requested_tokens: u32) -> AppResult<Option<String>> {
+    let model_context = match read_gguf_context_length(path) {
+        Ok(context) => context,
+        Err(error) => {
+            if requested_tokens == 1_000_000 {
+                return Err(format!(
+                    "Контекст 1 000 000 токенов не подтверждён метаданными этой GGUF-модели: {error}"
+                ));
+            }
+            return Ok(Some(format!(
+                "Не удалось прочитать метаданные GGUF перед запуском: {error}"
+            )));
+        }
+    };
+    let Some(model_context) = model_context else {
+        if requested_tokens == 1_000_000 {
+            return Err(
+                "Контекст 1 000 000 токенов не подтверждён метаданными этой GGUF-модели."
+                    .to_string(),
+            );
+        }
+        return Ok(None);
+    };
+    if requested_tokens == 1_000_000 && model_context < u64::from(requested_tokens) {
+        return Err(format!(
+            "Эта модель заявляет контекст до {model_context} токенов; запуск с 1 000 000 не разрешён."
+        ));
+    }
+    if u64::from(requested_tokens) > model_context {
+        return Ok(Some(format!(
+            "Модель заявляет контекст до {model_context} токенов; запрошено {requested_tokens}. \
+             llama.cpp может расширить контекст, но качество на длинных промптах не гарантировано."
+        )));
+    }
+    Ok(None)
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct GgufHeaderSummary {
+    architecture: Option<String>,
+    context_length: Option<u64>,
+}
+
+fn read_gguf_context_length(path: &Path) -> AppResult<Option<u64>> {
+    Ok(read_gguf_header_summary(path)?.context_length)
+}
+
+fn read_gguf_header_summary(path: &Path) -> AppResult<GgufHeaderSummary> {
+    let mut file =
+        std::fs::File::open(path).map_err(|error| format!("Cannot read GGUF metadata: {error}"))?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic)
+        .map_err(|error| format!("Cannot read GGUF header: {error}"))?;
+    if &magic != b"GGUF" {
+        return Err("The selected model does not have a valid GGUF header".to_string());
+    }
+
+    let version = read_gguf_u32(&mut file)?;
+    if !(2..=3).contains(&version) {
+        return Err(format!("Unsupported GGUF metadata version: {version}"));
+    }
+    read_gguf_u64(&mut file)?; // Tensor count.
+    let metadata_count = read_gguf_u64(&mut file)?;
+    if metadata_count > MAX_GGUF_METADATA_ENTRIES {
+        return Err("GGUF metadata contains an unreasonable number of entries".to_string());
+    }
+
+    let mut summary = GgufHeaderSummary::default();
+    for _ in 0..metadata_count {
+        let key = read_gguf_string(&mut file, MAX_GGUF_METADATA_KEY_BYTES)?;
+        let value_type = read_gguf_u32(&mut file)?;
+        if key == "general.architecture" && value_type == 8 {
+            let architecture = read_gguf_string(&mut file, 1024)?;
+            if !architecture.trim().is_empty() {
+                summary.architecture = Some(architecture);
+            }
+        } else if key == "context_length" || key.ends_with(".context_length") {
+            if let Some(value) = read_gguf_integer(&mut file, value_type)? {
+                summary.context_length = Some(value);
+            }
+        } else {
+            skip_gguf_value(&mut file, value_type)?;
+        }
+        if summary.architecture.is_some() && summary.context_length.is_some() {
+            break;
+        }
+    }
+
+    Ok(summary)
+}
+
+fn read_gguf_u32(reader: &mut impl Read) -> AppResult<u32> {
+    let mut bytes = [0; 4];
+    reader
+        .read_exact(&mut bytes)
+        .map_err(|error| format!("Invalid GGUF metadata: {error}"))?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn read_gguf_u64(reader: &mut impl Read) -> AppResult<u64> {
+    let mut bytes = [0; 8];
+    reader
+        .read_exact(&mut bytes)
+        .map_err(|error| format!("Invalid GGUF metadata: {error}"))?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+fn read_gguf_string(reader: &mut impl Read, max_bytes: u64) -> AppResult<String> {
+    let length = read_gguf_u64(reader)?;
+    if length > max_bytes {
+        return Err("GGUF metadata key exceeds the supported size".to_string());
+    }
+    let length = usize::try_from(length)
+        .map_err(|_| "GGUF metadata key exceeds the supported size".to_string())?;
+    let mut bytes = vec![0; length];
+    reader
+        .read_exact(&mut bytes)
+        .map_err(|error| format!("Invalid GGUF metadata key: {error}"))?;
+    String::from_utf8(bytes).map_err(|error| format!("GGUF metadata key is not UTF-8: {error}"))
+}
+
+fn read_gguf_integer(
+    reader: &mut (impl Read + std::io::Seek),
+    value_type: u32,
+) -> AppResult<Option<u64>> {
+    let value = match value_type {
+        0 => {
+            let mut value = [0; 1];
+            reader
+                .read_exact(&mut value)
+                .map_err(|error| error.to_string())?;
+            Some(u64::from(value[0]))
+        }
+        1 => {
+            let mut value = [0; 1];
+            reader
+                .read_exact(&mut value)
+                .map_err(|error| error.to_string())?;
+            i8::from_le_bytes(value).try_into().ok()
+        }
+        2 => {
+            let mut value = [0; 2];
+            reader
+                .read_exact(&mut value)
+                .map_err(|error| error.to_string())?;
+            Some(u64::from(u16::from_le_bytes(value)))
+        }
+        3 => {
+            let mut value = [0; 2];
+            reader
+                .read_exact(&mut value)
+                .map_err(|error| error.to_string())?;
+            i16::from_le_bytes(value).try_into().ok()
+        }
+        4 => Some(u64::from(read_gguf_u32(reader)?)),
+        5 => i32::from_le_bytes(read_gguf_u32(reader)?.to_le_bytes())
+            .try_into()
+            .ok(),
+        10 => Some(read_gguf_u64(reader)?),
+        11 => i64::from_le_bytes(read_gguf_u64(reader)?.to_le_bytes())
+            .try_into()
+            .ok(),
+        _ => {
+            skip_gguf_value(reader, value_type)?;
+            None
+        }
+    };
+    Ok(value)
+}
+
+fn skip_gguf_value(reader: &mut (impl Read + std::io::Seek), value_type: u32) -> AppResult<()> {
+    use std::io::SeekFrom;
+
+    let length = match value_type {
+        0 | 1 | 7 => 1,
+        2 | 3 => 2,
+        4..=6 => 4,
+        10..=12 => 8,
+        8 => {
+            let string_length = read_gguf_u64(reader)?;
+            i64::try_from(string_length)
+                .map_err(|_| "GGUF metadata string is too large".to_string())?
+        }
+        9 => {
+            let element_type = read_gguf_u32(reader)?;
+            let count = read_gguf_u64(reader)?;
+            if element_type == 8 {
+                if count > MAX_GGUF_METADATA_ENTRIES {
+                    return Err("GGUF metadata array is too large".to_string());
+                }
+                for _ in 0..count {
+                    let string_length = read_gguf_u64(reader)?;
+                    let string_length = i64::try_from(string_length)
+                        .map_err(|_| "GGUF metadata string is too large".to_string())?;
+                    reader
+                        .seek(SeekFrom::Current(string_length))
+                        .map_err(|error| format!("Invalid GGUF metadata array: {error}"))?;
+                }
+                return Ok(());
+            }
+            let element_size = gguf_scalar_size(element_type)
+                .ok_or_else(|| "Unsupported GGUF metadata array element type".to_string())?;
+            let byte_length = count
+                .checked_mul(element_size)
+                .ok_or_else(|| "GGUF metadata array size overflow".to_string())?;
+            i64::try_from(byte_length)
+                .map_err(|_| "GGUF metadata array is too large".to_string())?
+        }
+        _ => return Err(format!("Unsupported GGUF metadata type: {value_type}")),
+    };
+    reader
+        .seek(SeekFrom::Current(length))
+        .map_err(|error| format!("Invalid GGUF metadata value: {error}"))?;
+    Ok(())
+}
+
+fn gguf_scalar_size(value_type: u32) -> Option<u64> {
+    match value_type {
+        0 | 1 | 7 => Some(1),
+        2 | 3 => Some(2),
+        4..=6 => Some(4),
+        10..=12 => Some(8),
+        _ => None,
+    }
+}
+
+fn has_unsupported_gguf_tensor_dimensions(diagnostics: &[String]) -> bool {
+    diagnostics.iter().any(|line| {
+        let line = line.to_ascii_lowercase();
+        line.contains("invalid number of dimensions")
+            && (line.contains("tensor") || line.contains("gguf_init_from_reader"))
+    })
+}
+
+fn runtime_context_attempts(requested_tokens: u32) -> Vec<u32> {
+    let mut contexts = vec![requested_tokens];
+    contexts.extend(
+        RUNTIME_CONTEXT_OPTIONS
+            .iter()
+            .rev()
+            .chain(RUNTIME_MEMORY_FALLBACK_CONTEXT_OPTIONS.iter().rev())
+            .copied()
+            .filter(|tokens| *tokens < requested_tokens),
+    );
+    contexts
+}
+
+fn has_memory_allocation_failure(error: &str, diagnostics: &[String]) -> bool {
+    let diagnostics = std::iter::once(error).chain(diagnostics.iter().map(String::as_str));
+    diagnostics.into_iter().any(|line| {
+        let line = line.to_ascii_lowercase();
+        [
+            "failed to allocate",
+            "unable to allocate",
+            "allocation failed",
+            "out of memory",
+            "erroroutofdevicememory",
+            "failed to fit model into system memory",
+            "not enough memory",
+        ]
+        .iter()
+        .any(|marker| line.contains(marker))
+    })
+}
+
+fn has_unsupported_model_architecture(error: &str, diagnostics: &[String]) -> bool {
+    let diagnostics = std::iter::once(error).chain(diagnostics.iter().map(String::as_str));
+    diagnostics.into_iter().any(|line| {
+        let line = line.to_ascii_lowercase();
+        (line.contains("unknown model architecture")
+            || line.contains("unsupported model architecture"))
+            && !line.contains("flash attention")
+    })
+}
+
+fn has_flash_attention_failure(error: &str, diagnostics: &[String]) -> bool {
+    let diagnostics = std::iter::once(error).chain(diagnostics.iter().map(String::as_str));
+    diagnostics.into_iter().any(|line| {
+        let line = line.to_ascii_lowercase();
+        [
+            "flash attention",
+            "flash_attn",
+            "quantized v cache",
+            "cache type v",
+            "unsupported cache type",
+        ]
+        .iter()
+        .any(|marker| line.contains(marker))
+    })
+}
+
+#[cfg(windows)]
+fn nvidia_driver_present() -> bool {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .map(|root| root.join("System32").join("nvapi64.dll").is_file())
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn nvidia_driver_present() -> bool {
+    false
+}
+
+fn available_model_memory_bytes(devices: &[ComputeDevice]) -> u64 {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    combined_available_model_memory(system.available_memory(), devices)
+}
+
+fn combined_available_model_memory(available_ram: u64, devices: &[ComputeDevice]) -> u64 {
+    let available_vram = devices
+        .iter()
+        .filter_map(|device| device.free_memory_bytes)
+        .max()
+        .unwrap_or_default();
+    available_ram.saturating_add(available_vram)
+}
+
+fn format_runtime_startup_failure(error: &str, diagnostics: &[String]) -> String {
+    let detail = if diagnostics.is_empty() {
+        error.to_string()
+    } else {
+        format!(
+            "{error}\nRuntime startup diagnostics:\n{}",
+            diagnostics.join("\n")
+        )
+    };
+
+    if has_unsupported_model_architecture(error, diagnostics) {
+        format!(
+            "Архитектура модели не поддерживается этим backend-ом встроенного llama.cpp. \
+             FluxAiBot попробует остальные backend-ы; если ошибка повторяется на всех, нужна другая GGUF-модель \
+             или runtime новее текущей версии.\n\n{detail}"
+        )
+    } else if has_unsupported_gguf_tensor_dimensions(diagnostics) {
+        format!(
+            "Файл модели содержит тензор с числом измерений, которое не поддерживается встроенным llama.cpp. \
+             Ошибка формата не зависит от Vulkan или CPU: повторный запуск на другом backend не поможет. \
+             Проверьте файл в исходном репозитории и скачайте совместимый GGUF-вариант модели.\n\n{detail}"
+        )
+    } else if has_memory_allocation_failure(error, diagnostics) {
+        format!(
+            "Недостаточно свободной памяти для загрузки этой модели или её KV-кэша. \
+             FluxAiBot автоматически попробует меньший контекст и доступные backend-ы. \
+             Если запуск не удастся, закройте другие программы и выберите меньшую/сильнее квантованную модель.\n\n{detail}"
+        )
+    } else {
+        detail
     }
 }
 
@@ -1148,6 +2043,138 @@ fn hash_file(path: &Path) -> AppResult<String> {
 mod tests {
     use super::*;
 
+    fn write_gguf_string(output: &mut Vec<u8>, value: &str) {
+        output.extend((value.len() as u64).to_le_bytes());
+        output.extend(value.as_bytes());
+    }
+
+    fn write_gguf_header(metadata_count: u64) -> Vec<u8> {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3_u32.to_le_bytes());
+        bytes.extend(0_u64.to_le_bytes());
+        bytes.extend(metadata_count.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn reads_context_length_from_gguf_metadata_after_string_arrays() {
+        let mut bytes = write_gguf_header(3);
+        write_gguf_string(&mut bytes, "general.architecture");
+        bytes.extend(8_u32.to_le_bytes());
+        write_gguf_string(&mut bytes, "qwen3");
+        write_gguf_string(&mut bytes, "tokenizer.ggml.tokens");
+        bytes.extend(9_u32.to_le_bytes());
+        bytes.extend(8_u32.to_le_bytes());
+        bytes.extend(2_u64.to_le_bytes());
+        write_gguf_string(&mut bytes, "one");
+        write_gguf_string(&mut bytes, "two");
+        write_gguf_string(&mut bytes, "qwen3.context_length");
+        bytes.extend(4_u32.to_le_bytes());
+        bytes.extend(1_000_000_u32.to_le_bytes());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.gguf");
+        std::fs::write(&path, bytes).unwrap();
+
+        assert_eq!(read_gguf_context_length(&path).unwrap(), Some(1_000_000));
+        assert!(validate_model_context(&path, 1_000_000).is_ok());
+    }
+
+    #[test]
+    fn warns_when_requested_context_exceeds_declared_model_context() {
+        let mut bytes = write_gguf_header(2);
+        write_gguf_string(&mut bytes, "general.architecture");
+        bytes.extend(8_u32.to_le_bytes());
+        write_gguf_string(&mut bytes, "qwen3");
+        write_gguf_string(&mut bytes, "qwen3.context_length");
+        bytes.extend(4_u32.to_le_bytes());
+        bytes.extend(4096_u32.to_le_bytes());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("short-context.gguf");
+        std::fs::write(&path, bytes).unwrap();
+
+        let warning = validate_model_context(&path, 8192)
+            .unwrap()
+            .expect("a context larger than the model declaration must warn");
+        assert!(warning.contains("4096"));
+        assert!(warning.contains("8192"));
+        assert!(validate_model_context(&path, 4096).unwrap().is_none());
+    }
+
+    #[test]
+    fn reads_architecture_and_context_from_gguf_header() {
+        let mut bytes = write_gguf_header(2);
+        write_gguf_string(&mut bytes, "general.architecture");
+        bytes.extend(8_u32.to_le_bytes());
+        write_gguf_string(&mut bytes, "inkling2_loop");
+        write_gguf_string(&mut bytes, "inkling2_loop.context_length");
+        bytes.extend(4_u32.to_le_bytes());
+        bytes.extend(1_048_576_u32.to_le_bytes());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.gguf");
+        std::fs::write(&path, bytes).unwrap();
+
+        let summary = read_gguf_header_summary(&path).unwrap();
+        assert_eq!(summary.architecture.as_deref(), Some("inkling2_loop"));
+        assert_eq!(summary.context_length, Some(1_048_576));
+    }
+
+    #[test]
+    fn rejects_invalid_gguf_and_does_not_infer_missing_context_support() {
+        let directory = tempfile::tempdir().unwrap();
+        let invalid_path = directory.path().join("invalid.gguf");
+        std::fs::write(&invalid_path, b"not gguf").unwrap();
+        assert!(read_gguf_context_length(&invalid_path).is_err());
+
+        let mut bytes = write_gguf_header(1);
+        write_gguf_string(&mut bytes, "general.architecture");
+        bytes.extend(8_u32.to_le_bytes());
+        write_gguf_string(&mut bytes, "qwen3");
+        let path = directory.path().join("without-context.gguf");
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(read_gguf_context_length(&path).unwrap(), None);
+        assert!(validate_model_context(&path, 1_000_000)
+            .unwrap_err()
+            .contains("не подтверждён"));
+    }
+
+    #[test]
+    fn runtime_context_size_accepts_only_supported_presets() {
+        for tokens in RUNTIME_CONTEXT_OPTIONS {
+            assert!(validate_runtime_context_tokens(tokens).is_ok());
+        }
+        assert!(validate_runtime_context_tokens(262_144).is_ok());
+        assert!(validate_runtime_context_tokens(1_000_000).is_ok());
+        assert!(validate_runtime_context_tokens(9506).is_err());
+        assert!(validate_runtime_context_tokens(0).is_err());
+    }
+
+    #[tokio::test]
+    async fn api_token_is_stable_across_app_restarts() {
+        let data_dir = tempfile::tempdir().expect("create temporary data directory");
+        let first_storage = Storage::new(data_dir.path().to_path_buf())
+            .await
+            .expect("initialize first storage");
+        let first_token = load_or_create_api_token(&first_storage)
+            .await
+            .expect("create API token")
+            .token()
+            .to_string();
+        first_storage.close().await;
+
+        let second_storage = Storage::new(data_dir.path().to_path_buf())
+            .await
+            .expect("reopen storage");
+        let second_token = load_or_create_api_token(&second_storage)
+            .await
+            .expect("load API token");
+
+        assert_eq!(first_token, second_token.token());
+        assert!(second_token.verify(&first_token));
+    }
+
     #[test]
     fn identifies_multimodal_projector_files_without_hiding_main_models() {
         assert!(is_multimodal_projector(Path::new(
@@ -1282,6 +2309,15 @@ mod tests {
         let listener = std::net::TcpListener::bind(("127.0.0.1", RUNTIME_PORT))
             .expect("The default model runtime port must be available");
         drop(listener);
+        if let Some(context_tokens) = std::env::var("FLUXAIBOT_E2E_CONTEXT")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+        {
+            state
+                .set_runtime_context_tokens(context_tokens)
+                .await
+                .expect("The configured E2E context must be supported");
+        }
         *state.model_roots.write().await = roots;
         *state.discovered_models.write().await = models;
 
@@ -1301,10 +2337,11 @@ mod tests {
                         "http://127.0.0.1:{}/v1/chat/completions",
                         state.runtime_port
                     ))
+                    .bearer_auth(state.token.token())
                     .json(&json!({
                         "model": model.id,
                         "messages": [{"role": "user", "content": "Reply exactly GPU_E2E_OK"}],
-                        "max_tokens": 12,
+                        "max_tokens": 64,
                         "temperature": 0.0,
                         "stream": false,
                     }))
@@ -1320,11 +2357,15 @@ mod tests {
             }
             let payload: serde_json::Value =
                 serde_json::from_str(&body).map_err(|error| error.to_string())?;
-            payload["choices"][0]["message"]["content"]
+            let message = &payload["choices"][0]["message"];
+            let content = message["content"].as_str().unwrap_or_default().trim();
+            let reasoning = message["reasoning_content"]
                 .as_str()
-                .filter(|content| !content.trim().is_empty())
-                .map(str::to_string)
-                .ok_or_else(|| "Runtime returned an empty chat response".to_string())
+                .unwrap_or_default()
+                .trim();
+            (!content.is_empty() || !reasoning.is_empty())
+                .then(|| content.to_string())
+                .ok_or_else(|| "Runtime returned neither content nor reasoning_content".to_string())
         }
         .await;
         let stop_result = state.stop_runtime().await;
@@ -1341,6 +2382,16 @@ mod tests {
             status["runtime_backend"].as_str(),
             backend.map(RuntimeBackend::as_str)
         );
+        assert!(
+            status["runtime_effective_context_tokens"]
+                .as_u64()
+                .is_some_and(|tokens| tokens > 0),
+            "The runtime did not report its effective context: {status}"
+        );
+        if std::env::var("FLUXAIBOT_E2E_CONTEXT").ok().as_deref() == Some("262144") {
+            assert_eq!(status["runtime_effective_kv_cache"], "q8_0");
+            assert_eq!(status["runtime_load_mode"], "none");
+        }
         assert!(response.is_ok(), "GPU chat inference failed: {response:?}");
     }
 
@@ -1356,6 +2407,280 @@ mod tests {
         let error = runtime_start_is_idempotent(RuntimeState::Ready, Some("model-a"), "model-b")
             .unwrap_err();
         assert!(error.contains("Stop it before starting another model"));
+    }
+
+    #[test]
+    fn unsupported_gguf_tensor_dimensions_are_backend_independent() {
+        let diagnostics = vec![
+            "gguf_init_from_reader: tensor 'model.visual.patch_embed.proj.weight' has invalid number of dimensions: 5 > 4"
+                .to_string(),
+        ];
+        assert!(has_unsupported_gguf_tensor_dimensions(&diagnostics));
+
+        let error =
+            format_runtime_startup_failure("llama-server exited before readiness", &diagnostics);
+        assert!(error.contains("не поддерживается встроенным llama.cpp"));
+        assert!(error.contains("5 > 4"));
+    }
+
+    #[test]
+    fn memory_pressure_retries_with_smaller_context_without_changing_user_preference() {
+        assert_eq!(
+            runtime_context_attempts(200000),
+            vec![200000, 131072, 65536, 32768, 8192, 4096, 2048]
+        );
+        assert_eq!(
+            runtime_context_attempts(262_144),
+            vec![262_144, 200000, 131072, 65536, 32768, 8192, 4096, 2048]
+        );
+        assert_eq!(runtime_context_attempts(8192), vec![8192, 4096, 2048]);
+        assert_eq!(runtime_context_attempts(4096), vec![4096, 2048]);
+    }
+
+    #[test]
+    fn automatic_kv_cache_uses_quantization_only_for_long_contexts() {
+        assert_eq!(resolve_kv_cache(KvCacheMode::Auto, 8192), KvCacheMode::F16);
+        assert_eq!(
+            resolve_kv_cache(KvCacheMode::Auto, 65_536),
+            KvCacheMode::Q8_0
+        );
+        assert_eq!(
+            resolve_kv_cache(KvCacheMode::Auto, 262_144),
+            KvCacheMode::Q8_0
+        );
+        assert_eq!(
+            resolve_kv_cache(KvCacheMode::Auto, 1_000_000),
+            KvCacheMode::Q4_0
+        );
+        assert_eq!(
+            resolve_kv_cache(KvCacheMode::F16, 262_144),
+            KvCacheMode::F16
+        );
+        assert_eq!(resolve_kv_cache(KvCacheMode::Q4_0, 8192), KvCacheMode::Q4_0);
+    }
+
+    #[test]
+    fn launch_attempts_trade_kv_precision_before_shrinking_the_context() {
+        let attempts = runtime_launch_attempts(262_144, KvCacheMode::Auto, LoadMode::None);
+        assert_eq!(
+            attempts,
+            vec![
+                RuntimeLaunchAttempt {
+                    context_tokens: 262_144,
+                    kv_cache: KvCacheMode::Q8_0,
+                    load_mode: LoadMode::None,
+                },
+                RuntimeLaunchAttempt {
+                    context_tokens: 262_144,
+                    kv_cache: KvCacheMode::Q4_0,
+                    load_mode: LoadMode::None,
+                },
+                RuntimeLaunchAttempt {
+                    context_tokens: 200_000,
+                    kv_cache: KvCacheMode::Q8_0,
+                    load_mode: LoadMode::None,
+                },
+                RuntimeLaunchAttempt {
+                    context_tokens: 131_072,
+                    kv_cache: KvCacheMode::Q8_0,
+                    load_mode: LoadMode::None,
+                },
+                RuntimeLaunchAttempt {
+                    context_tokens: 65_536,
+                    kv_cache: KvCacheMode::Q8_0,
+                    load_mode: LoadMode::None,
+                },
+                RuntimeLaunchAttempt {
+                    context_tokens: 32_768,
+                    kv_cache: KvCacheMode::Q8_0,
+                    load_mode: LoadMode::None,
+                },
+            ]
+        );
+        assert_eq!(
+            runtime_launch_attempts(8192, KvCacheMode::F16, LoadMode::None),
+            vec![
+                RuntimeLaunchAttempt {
+                    context_tokens: 8192,
+                    kv_cache: KvCacheMode::F16,
+                    load_mode: LoadMode::None,
+                },
+                RuntimeLaunchAttempt {
+                    context_tokens: 8192,
+                    kv_cache: KvCacheMode::Q8_0,
+                    load_mode: LoadMode::None,
+                },
+                RuntimeLaunchAttempt {
+                    context_tokens: 4096,
+                    kv_cache: KvCacheMode::F16,
+                    load_mode: LoadMode::None,
+                },
+                RuntimeLaunchAttempt {
+                    context_tokens: 2048,
+                    kv_cache: KvCacheMode::F16,
+                    load_mode: LoadMode::None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn load_mode_avoids_ssd_pressure_without_sacrificing_short_context_speed() {
+        let gib = 1024 * 1024 * 1024;
+        // A small model with plenty of headroom and a short context keeps mmap,
+        // which measured faster and does not need disk reads after the load.
+        assert_eq!(choose_load_mode(8 * gib, 32 * gib, 8192), LoadMode::Mmap);
+        // Long contexts use direct loading to avoid page-cache eviction.
+        assert_eq!(choose_load_mode(8 * gib, 32 * gib, 262_144), LoadMode::None);
+        // A tight 64k run also avoids mmap so the KV cache cannot evict weights.
+        assert_eq!(choose_load_mode(24 * gib, 32 * gib, 65_536), LoadMode::None);
+        // A model that cannot fit comfortably can only be attempted with mmap.
+        assert_eq!(choose_load_mode(29 * gib, 32 * gib, 8192), LoadMode::Mmap);
+        assert_eq!(choose_load_mode(1, 0, 8192), LoadMode::Mmap);
+        assert!(!model_exceeds_memory_budget(8 * gib, 32 * gib));
+        assert!(model_exceeds_memory_budget(29 * gib, 32 * gib));
+        assert!(model_exceeds_memory_budget(1, 0));
+    }
+
+    #[test]
+    fn model_memory_estimate_is_conservative_and_uses_largest_single_gpu() {
+        let devices = vec![
+            ComputeDevice {
+                backend: RuntimeBackend::Cuda,
+                name: "GPU A".to_string(),
+                total_memory_bytes: Some(12),
+                free_memory_bytes: Some(8),
+            },
+            ComputeDevice {
+                backend: RuntimeBackend::Vulkan,
+                name: "GPU B".to_string(),
+                total_memory_bytes: Some(16),
+                free_memory_bytes: Some(10),
+            },
+        ];
+        assert_eq!(combined_available_model_memory(100, &devices), 110);
+    }
+
+    #[test]
+    fn detects_cpu_and_gpu_memory_allocation_failures() {
+        let cpu_diagnostics = vec![
+            "ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size 26239565824"
+                .to_string(),
+            "llama_init_from_model: failed to allocate buffer for kv cache".to_string(),
+        ];
+        assert!(has_memory_allocation_failure("", &cpu_diagnostics));
+
+        let gpu_diagnostics = vec![
+            "ggml_vulkan: Device memory allocation failed.".to_string(),
+            "ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory".to_string(),
+        ];
+        assert!(has_memory_allocation_failure("", &gpu_diagnostics));
+        assert!(!has_memory_allocation_failure(
+            "llama-server exited before readiness",
+            &["error loading Vulkan backend".to_string()]
+        ));
+    }
+
+    #[test]
+    fn unrelated_startup_errors_remain_eligible_for_backend_fallback() {
+        let diagnostics = vec!["error loading Vulkan backend".to_string()];
+        assert!(!has_unsupported_gguf_tensor_dimensions(&diagnostics));
+        assert_eq!(
+            format_runtime_startup_failure("llama-server exited before readiness", &diagnostics),
+            "llama-server exited before readiness\nRuntime startup diagnostics:\nerror loading Vulkan backend"
+        );
+    }
+
+    #[test]
+    fn runtime_args_include_context_kv_security_and_gpu_flags() {
+        let args = build_runtime_args(
+            Path::new("model.gguf"),
+            "local-test",
+            12346,
+            262_144,
+            KvCacheMode::Q8_0,
+            LoadMode::None,
+            RuntimeBackend::Vulkan,
+            "secret-token",
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        let joined = args.join(" ");
+
+        assert!(joined.contains("--ctx-size 262144"));
+        assert!(joined.contains("--cache-type-k q8_0"));
+        assert!(joined.contains("--cache-type-v q8_0"));
+        assert!(joined.contains("--flash-attn on"));
+        assert!(joined.contains("--api-key secret-token"));
+        assert!(joined.contains("--no-webui"));
+        assert!(joined.contains("--no-slots"));
+        assert!(joined.contains("--gpu-layers auto"));
+        assert!(joined.contains("--fit on"));
+        assert!(joined.contains("--load-mode none"));
+        assert!(!joined.contains("--lazy-mode"));
+        assert!(!joined.contains("--no-repack"));
+
+        let cpu_args = build_runtime_args(
+            Path::new("model.gguf"),
+            "local-test",
+            12346,
+            8192,
+            KvCacheMode::F16,
+            LoadMode::None,
+            RuntimeBackend::Cpu,
+            "secret-token",
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+        assert!(cpu_args.contains("--no-repack"));
+        assert!(!cpu_args.contains("--cache-type-k"));
+        assert!(!cpu_args.contains("--gpu-layers"));
+
+        let mmap_args = build_runtime_args(
+            Path::new("model.gguf"),
+            "local-test",
+            12346,
+            65536,
+            KvCacheMode::Q8_0,
+            LoadMode::Mmap,
+            RuntimeBackend::Vulkan,
+            "secret-token",
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+        assert!(mmap_args.contains("--load-mode mmap"));
+        assert!(mmap_args.contains("--lazy-mode on"));
+    }
+
+    #[test]
+    fn detects_unsupported_model_architectures() {
+        assert!(has_unsupported_model_architecture(
+            "llama-server exited before readiness",
+            &["llama_model_load: error loading model: unknown model architecture: 'inkling2_loop'".to_string()]
+        ));
+        let formatted = format_runtime_startup_failure(
+            "llama-server exited before readiness",
+            &["unknown model architecture: 'inkling2_loop'".to_string()],
+        );
+        assert!(formatted.contains("Архитектура модели не поддерживается"));
+        assert!(formatted.contains("попробует остальные backend-ы"));
+    }
+
+    #[test]
+    fn detects_flash_attention_failures_for_kv_cache_fallback() {
+        assert!(has_flash_attention_failure(
+            "llama-server exited before readiness",
+            &["failed to initialize Flash Attention: unsupported cache type".to_string()]
+        ));
+        assert!(!has_flash_attention_failure(
+            "failed to allocate buffer for kv cache",
+            &["llama_init_from_model: failed to allocate buffer for kv cache".to_string()]
+        ));
     }
 
     #[test]

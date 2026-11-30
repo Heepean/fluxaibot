@@ -184,6 +184,11 @@ pub async fn search_models(
     let (total_vram_bytes, available_vram_bytes) = preferred_device_memory(devices);
     let available_model_memory_bytes = available_memory_bytes.saturating_add(available_vram_bytes);
     let client = Arc::new(client);
+    let mut seen_repo_ids = HashSet::new();
+    let records = records
+        .into_iter()
+        .filter(|record| seen_repo_ids.insert(record.id.to_ascii_lowercase()))
+        .collect::<Vec<_>>();
     let details = futures_util::stream::iter(records.into_iter().filter(|record| {
         record.tags.iter().any(|tag| tag == "gguf") && !record.private && !is_gated(&record.gated)
     }))
@@ -203,9 +208,14 @@ pub async fn search_models(
 
     let mut models = Vec::new();
     let mut warnings = Vec::new();
+    let mut seen_result_ids = HashSet::new();
     for detail in details {
         match detail {
-            Ok(Some(model)) => models.push(model),
+            Ok(Some(model)) => {
+                if seen_result_ids.insert(model.repo_id.to_ascii_lowercase()) {
+                    models.push(model);
+                }
+            }
             Ok(None) => {}
             Err(warning) => warnings.push(warning),
         }
@@ -274,9 +284,7 @@ pub async fn download_model(
                 "Only standalone GGUF model files can be downloaded: {name}"
             ));
         }
-        let size = sibling
-            .size
-            .or_else(|| sibling.lfs.as_ref().and_then(|lfs| lfs.size))
+        let size = sibling_size(sibling)
             .ok_or_else(|| format!("Hugging Face did not report the file size for {name}"))?;
         let sha256 = sibling
             .lfs
@@ -298,6 +306,13 @@ pub async fn download_model(
         .fold(0_u64, |total, file| total.saturating_add(file.size));
     if total_bytes > available_disk_space(destination_root)? {
         return Err("Not enough disk space for the selected model files".to_string());
+    }
+
+    let repo_folder = safe_repo_folder(repo_id);
+    let revision_prefix = revision.get(..8).unwrap_or(revision);
+    let final_directory = destination_root.join(format!("{repo_folder}-{revision_prefix}"));
+    if final_directory.exists() {
+        return Err("This model revision is already downloaded".to_string());
     }
 
     set_progress(&progress, |status| {
@@ -339,15 +354,6 @@ pub async fn download_model(
         return Err(error);
     }
 
-    let repo_folder = safe_repo_folder(repo_id);
-    let revision_prefix = revision.get(..8).unwrap_or(revision);
-    let final_directory = destination_root.join(format!("{repo_folder}-{revision_prefix}"));
-    if final_directory.exists() {
-        tokio::fs::remove_dir_all(&staging_directory)
-            .await
-            .map_err(|error| format!("Could not remove temporary download: {error}"))?;
-        return Err("This model revision is already downloaded".to_string());
-    }
     set_progress(&progress, |status| status.state = DownloadState::Verifying).await;
     tokio::fs::rename(&staging_directory, &final_directory)
         .await
@@ -605,15 +611,16 @@ fn classify_purpose(repo_id: &str, tags: &[String]) -> ModelPurpose {
 fn model_variants(siblings: &[HubSibling], available_memory_bytes: u64) -> Vec<ModelVariant> {
     let mut singles = Vec::new();
     let mut shards: BTreeMap<String, Vec<(u32, u32, &HubSibling)>> = BTreeMap::new();
+    let mut seen_files = HashSet::new();
 
     for sibling in siblings {
         if !is_downloadable_gguf(&sibling.rfilename) || is_projector(&sibling.rfilename) {
             continue;
         }
-        let Some(size) = sibling
-            .size
-            .or_else(|| sibling.lfs.as_ref().and_then(|lfs| lfs.size))
-        else {
+        if !seen_files.insert(sibling.rfilename.clone()) {
+            continue;
+        }
+        let Some(size) = sibling_size(sibling) else {
             continue;
         };
         if let Some((prefix, index, total)) = split_shard_name(&sibling.rfilename) {
@@ -653,11 +660,7 @@ fn model_variants(siblings: &[HubSibling], available_memory_bytes: u64) -> Vec<M
             .collect::<Vec<_>>();
         let size_bytes = parts
             .iter()
-            .filter_map(|(_, _, sibling)| {
-                sibling
-                    .size
-                    .or_else(|| sibling.lfs.as_ref().and_then(|lfs| lfs.size))
-            })
+            .filter_map(|(_, _, sibling)| sibling_size(sibling))
             .fold(0_u64, |total, size| total.saturating_add(size));
         singles.push(ModelVariant {
             label: prefix,
@@ -693,6 +696,18 @@ fn is_gated(gated: &serde_json::Value) -> bool {
     !gated.is_null() && gated != &serde_json::Value::Bool(false)
 }
 
+/// The Hub may report `size: 0` for LFS files while `lfs.size` holds the real
+/// size. Prefer a positive value and fall back to the LFS metadata.
+fn sibling_size(sibling: &HubSibling) -> Option<u64> {
+    sibling.size.filter(|size| *size > 0).or_else(|| {
+        sibling
+            .lfs
+            .as_ref()
+            .and_then(|lfs| lfs.size)
+            .filter(|size| *size > 0)
+    })
+}
+
 fn is_downloadable_gguf(path: &str) -> bool {
     Path::new(path)
         .extension()
@@ -708,7 +723,7 @@ fn is_projector(path: &str) -> bool {
     })
 }
 
-fn estimated_ram(file_size: u64) -> u64 {
+pub(crate) fn estimated_ram(file_size: u64) -> u64 {
     ((file_size as f64 * MODEL_MEMORY_MULTIPLIER) as u64).saturating_add(1024 * 1024 * 1024)
 }
 
@@ -882,6 +897,32 @@ mod tests {
         assert_eq!(variants.len(), 2);
         assert!(variants.iter().all(|variant| variant.files.len() == 1));
         assert!(variants.iter().all(|variant| variant.size_bytes >= 100));
+    }
+
+    #[test]
+    fn prefers_lfs_size_when_hub_reports_zero() {
+        let mut entry = sibling("model.gguf", 0);
+        entry.lfs = Some(HubLfs {
+            sha256: None,
+            size: Some(123),
+        });
+        let variants = model_variants(&[entry], u64::MAX);
+
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0].size_bytes, 123);
+    }
+
+    #[test]
+    fn ignores_duplicate_sibling_entries() {
+        let siblings = vec![
+            sibling("model.gguf", 100),
+            sibling("model.gguf", 100),
+            sibling("model.gguf", 200),
+        ];
+        let variants = model_variants(&siblings, u64::MAX);
+
+        assert_eq!(variants.len(), 1);
+        assert_eq!(variants[0].size_bytes, 100);
     }
 
     #[test]

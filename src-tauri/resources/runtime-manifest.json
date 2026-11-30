@@ -1,11 +1,13 @@
 {
   "name": "llama.cpp llama-server",
-  "version": "0.9.0",
+  "version": "1.1.0",
   "source": "https://github.com/ggml-org/llama.cpp",
-  "source_commit": "cd959bae99ff4bed22bef2604f45241c09bbb8c8",
-  "sha256": "8eed88ae41f1daf78a42c33e420107ef5fea8643d8df87c46a54a40a06d49e23",
-  "vulkan_sha256": "398dd3cb03e0a72137622df8b595a45a8ed3edf6ac4bc546cd83f0ac10712556",
+  "source_commit": "171527522610996f5f0acf12334e185156ca8f44",
+  "sha256": "5e0b592e35bf67803aa0cc2ee3a9349d5524e9a1c17551a4e69806a899862e02",
+  "vulkan_sha256": "912ac1f572346904e267c9422b86a2a71c23a2f9ab5de4167aad1c3f605361b5",
   "cuda_sha256": "b7da063c1b2892c435b162c94abe4e315d893f8fe0dfe5c10b31fab887edd41a",
+  "cuda_version": "0.9.0",
+  "cuda_legacy": true,
   "cuda_dependencies": [
     {
       "filename": "cublas64_13.dll",
@@ -37,7 +39,7 @@
     "cpu": {
       "target": "Windows x64 CPU",
       "compiler": "MSVC 19.44.35229.0",
-      "cmake": "4.4.5",
+      "cmake": "4.4.4",
       "shared_libraries": false,
       "openmp": false,
       "native_cpu_optimizations": false,
@@ -47,17 +49,18 @@
       "target": "Windows x64 Vulkan and CPU fallback",
       "compiler": "MSVC 19.44.35229.0",
       "cmake": "4.4.4",
-      "shared_libraries": false,
       "vulkan_sdk": "1.4.363.0",
+      "shared_libraries": false,
+      "openmp": false,
       "native_cpu_optimizations": false,
       "web_ui": false
     },
     "cuda": {
       "target": "Windows x64 CUDA and CPU fallback",
       "compiler": "MSVC 19.44.35229.0",
-      "cmake": "4.4.5",
-      "shared_libraries": false,
+      "cmake": "4.4.4",
       "cuda_toolkit": "13.5.37",
+      "shared_libraries": false,
       "native_cpu_optimizations": false,
       "web_ui": false
     }
