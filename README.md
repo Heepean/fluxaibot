@@ -20,7 +20,7 @@ The interface supports English, Russian, Ukrainian, Spanish, Simplified Chinese,
 4. Use **Models** to run one selected GGUF through the built-in llama.cpp runtime, then open **Chat** to talk to it directly in FluxAiBot without another client.
 5. In **LM Studio**, copy the OpenCode provider snippet for the unified gateway. Its persistent FluxAiBot token routes requests to built-in, Ollama, and loaded LM Studio models.
 
-See the [Russian user guide](docs/USER_GUIDE_RU.md) and [v1.2.0 release notes](docs/RELEASE_NOTES_v1.2.0.md) for installation, model selection, long-context tuning, GPU behavior, API setup, and limitations.
+See the [Russian user guide](docs/USER_GUIDE_RU.md) and [v1.2.1 release notes](docs/RELEASE_NOTES_v1.2.1.md) for installation, model selection, long-context tuning, GPU behavior, API setup, and limitations.
 
 On Windows, run `Publish-to-GitHub.bat` to push the prepared source and release. If needed, it opens the official browser sign-in before publishing to [GitHub Releases](https://github.com/Heepean/fluxaibot/releases).
 

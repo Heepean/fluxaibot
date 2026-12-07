@@ -14,7 +14,7 @@ FluxAiBot — настольное приложение для Windows 10/11 x64
 
 [Практическое руководство: разработка программ, игр и модов с OpenCode и FluxAiBot](docs/CODING_WITH_FLUXAIBOT_RU.md)
 
-[Примечания к версии 1.2.0](docs/RELEASE_NOTES_v1.2.0.md)
+[Примечания к версии 1.2.1](docs/RELEASE_NOTES_v1.2.1.md)
 
 [Скачать последнюю версию](https://github.com/Heepean/fluxaibot/releases/latest) — portable EXE, установщик и SHA-256-суммы.
 
