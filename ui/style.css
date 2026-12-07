@@ -988,6 +988,10 @@ code {
     border-color: rgba(246, 194, 107, 0.28);
 }
 
+.model-card.is-diffusion {
+    border-color: rgba(246, 194, 107, 0.28);
+}
+
 .context-panel {
     display: flex;
     align-items: center;

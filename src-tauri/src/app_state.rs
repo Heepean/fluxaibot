@@ -587,6 +587,33 @@ impl AppState {
                 "Select a discovered GGUF model before starting the runtime".to_string()
             })?;
         let model_path = self.validate_model_path(&model).await?;
+        if let Some(shard) = parse_gguf_shard(&model_path) {
+            if shard.index != 1 {
+                return Err(format!(
+                    "Это часть {} из {} набора GGUF. Выберите первую часть набора, чтобы llama.cpp смог найти остальные файлы.",
+                    shard.index, shard.total
+                ));
+            }
+            let missing = missing_shard_parts(&model_path);
+            if !missing.is_empty() {
+                return Err(format!(
+                    "Набор GGUF неполный: отсутствуют {}. Скачайте все части набора в одну папку.",
+                    missing.join(", ")
+                ));
+            }
+        }
+        if let Ok(header) = read_gguf_header_summary(&model_path) {
+            if let Some(family) =
+                diffusion_model_family(header.architecture.as_deref(), &model.display_name)
+            {
+                return Err(format!(
+                    "«{}» — это diffusion-модель для видео/изображений ({}), а не языковая GGUF. \
+                     llama.cpp не запускает такие модели; для видео нужен отдельный diffusion-runtime \
+                     (ComfyUI/diffusers). Выберите текстовую или мультимодальную GGUF-модель.",
+                    model.display_name, family
+                ));
+            }
+        }
         let context_tokens = *self.runtime_context_tokens.read().await;
         let context_warning = validate_model_context(&model_path, context_tokens)?;
         let (devices, hardware_warnings) = self.detect_compute_devices().await?;
@@ -1153,6 +1180,9 @@ impl AppState {
                     "architecture": model.architecture.clone(),
                     "context_length": model.context_metadata,
                     "quantization": model.quantization.clone(),
+                    "shard_index": parse_gguf_shard(&model.file_path).map(|shard| shard.index),
+                    "shard_total": parse_gguf_shard(&model.file_path).map(|shard| shard.total),
+                    "shard_missing": missing_shard_parts(&model.file_path).len(),
                     "role": if is_multimodal_projector(&model.file_path) {
                         "projector"
                     } else {
@@ -1335,6 +1365,96 @@ struct RuntimeLaunchAttempt {
 const LOAD_MODE_NONE_BUDGET_PERCENT: u64 = 80;
 const LOAD_MODE_MMAP_HEADROOM_PERCENT: u64 = 50;
 const LOAD_MODE_DIRECT_CONTEXT_THRESHOLD: u32 = 131_072;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GgufShardInfo {
+    prefix: String,
+    index: u32,
+    total: u32,
+    index_width: usize,
+    total_width: usize,
+}
+
+fn parse_gguf_shard(path: &Path) -> Option<GgufShardInfo> {
+    let file_name = path.file_name()?.to_str()?;
+    let stem = file_name
+        .strip_suffix(".gguf")
+        .or_else(|| file_name.strip_suffix(".GGUF"))?;
+    let (before_total, total_text) = stem.rsplit_once("-of-")?;
+    let (prefix, index_text) = before_total.rsplit_once('-')?;
+    let total = total_text.parse::<u32>().ok()?;
+    let index = index_text.parse::<u32>().ok()?;
+    if index == 0 || total <= 1 || index > total || prefix.is_empty() {
+        return None;
+    }
+    Some(GgufShardInfo {
+        prefix: prefix.to_string(),
+        index,
+        total,
+        index_width: index_text.len(),
+        total_width: total_text.len(),
+    })
+}
+
+fn missing_shard_parts(path: &Path) -> Vec<String> {
+    let Some(shard) = parse_gguf_shard(path) else {
+        return Vec::new();
+    };
+    let directory = path.parent().unwrap_or(Path::new("."));
+    (1..=shard.total)
+        .filter_map(|index| {
+            let file_name = format!(
+                "{}-{:0index_width$}-of-{:0total_width$}.gguf",
+                shard.prefix,
+                index,
+                shard.total,
+                index_width = shard.index_width,
+                total_width = shard.total_width,
+            );
+            (!directory.join(&file_name).is_file()).then_some(file_name)
+        })
+        .collect()
+}
+
+/// Detect diffusion/video GGUFs that llama.cpp cannot load. These files are
+/// produced for ComfyUI/diffusers and have a different tensor layout.
+fn diffusion_model_family(architecture: Option<&str>, display_name: &str) -> Option<&'static str> {
+    let architecture = architecture.unwrap_or_default().to_ascii_lowercase();
+    const FAMILIES: [(&str, &str); 18] = [
+        ("ltxv", "LTX Video"),
+        ("ltx", "LTX Video"),
+        ("wan", "Wan Video"),
+        ("hunyuan_video", "Hunyuan Video"),
+        ("hunyuanvideo", "Hunyuan Video"),
+        ("cogvideox", "CogVideoX"),
+        ("mochi", "Mochi Video"),
+        ("animatediff", "AnimateDiff"),
+        ("svd", "Stable Video Diffusion"),
+        ("stable_diffusion", "Stable Diffusion"),
+        ("sdxl", "SDXL"),
+        ("flux", "FLUX"),
+        ("pixart", "PixArt"),
+        ("auraflow", "AuraFlow"),
+        ("kolors", "Kolors"),
+        ("lumina", "Lumina"),
+        ("hidream", "HiDream"),
+        ("cosmos", "Cosmos"),
+    ];
+    for (prefix, label) in FAMILIES {
+        if architecture == prefix
+            || architecture.starts_with(&format!("{prefix}_"))
+            || architecture.starts_with(&format!("{prefix}-"))
+        {
+            return Some(label);
+        }
+    }
+
+    let name = display_name.to_ascii_lowercase();
+    if name.contains("ltx-") || name.contains("ltxv") || name.contains("wan2") {
+        return Some("Video diffusion");
+    }
+    None
+}
 
 fn model_exceeds_memory_budget(model_size_bytes: u64, available_memory_bytes: u64) -> bool {
     available_memory_bytes == 0
@@ -1766,6 +1886,16 @@ fn has_memory_allocation_failure(error: &str, diagnostics: &[String]) -> bool {
     })
 }
 
+fn has_diffusion_tensor_dimensions(diagnostics: &[String]) -> bool {
+    diagnostics.iter().any(|line| {
+        let line = line.to_ascii_lowercase();
+        (line.contains("patch_embedding") || line.contains("video"))
+            && (line.contains("invalid number of dimensions")
+                || line.contains("5 > 4")
+                || line.contains("failed to read tensor info"))
+    })
+}
+
 fn has_unsupported_model_architecture(error: &str, diagnostics: &[String]) -> bool {
     let diagnostics = std::iter::once(error).chain(diagnostics.iter().map(String::as_str));
     diagnostics.into_iter().any(|line| {
@@ -1830,7 +1960,13 @@ fn format_runtime_startup_failure(error: &str, diagnostics: &[String]) -> String
         )
     };
 
-    if has_unsupported_model_architecture(error, diagnostics) {
+    if has_diffusion_tensor_dimensions(diagnostics) {
+        format!(
+            "Файл похож на diffusion-модель для видео или изображений (например, LTX Video или Wan), \
+             а не на языковую GGUF. llama.cpp не запускает diffusion-модели: для них нужен ComfyUI/diffusers. \
+             Выберите текстовую или мультимодальную GGUF-модель.\n\n{detail}"
+        )
+    } else if has_unsupported_model_architecture(error, diagnostics) {
         format!(
             "Архитектура модели не поддерживается этим backend-ом встроенного llama.cpp. \
              FluxAiBot попробует остальные backend-ы; если ошибка повторяется на всех, нужна другая GGUF-модель \
@@ -2100,6 +2236,56 @@ mod tests {
         assert!(warning.contains("4096"));
         assert!(warning.contains("8192"));
         assert!(validate_model_context(&path, 4096).unwrap().is_none());
+    }
+
+    #[test]
+    fn detects_diffusion_and_video_gguf_families() {
+        assert_eq!(
+            diffusion_model_family(Some("ltxv"), "ltx-2.3-22b.gguf"),
+            Some("LTX Video")
+        );
+        assert_eq!(
+            diffusion_model_family(Some("wan"), "Wan2.2-TI2V-5B.gguf"),
+            Some("Wan Video")
+        );
+        assert_eq!(
+            diffusion_model_family(None, "Wan2.2-TI2V-5B-Q8_0.gguf"),
+            Some("Video diffusion")
+        );
+        assert_eq!(diffusion_model_family(Some("qwen3"), "Qwen3-8B.gguf"), None);
+    }
+
+    #[test]
+    fn parses_gguf_shards_and_reports_missing_parts() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("model-00001-of-00002.gguf");
+        std::fs::write(&first, b"first").unwrap();
+        let info = parse_gguf_shard(&first).unwrap();
+        assert_eq!(info.prefix, "model");
+        assert_eq!(info.index, 1);
+        assert_eq!(info.total, 2);
+        assert_eq!(
+            missing_shard_parts(&first),
+            vec!["model-00002-of-00002.gguf".to_string()]
+        );
+
+        let second = directory.path().join("model-00002-of-00002.gguf");
+        std::fs::write(&second, b"second").unwrap();
+        assert!(missing_shard_parts(&first).is_empty());
+        assert!(parse_gguf_shard(Path::new("model.gguf")).is_none());
+    }
+
+    #[test]
+    fn diffusion_tensor_errors_get_an_actionable_message() {
+        let diagnostics = vec![
+            "gguf_init_from_reader: tensor 'patch_embedding.weight' has invalid number of dimensions: 5 > 4"
+                .to_string(),
+            "llama_model_load: error loading model".to_string(),
+        ];
+        let message =
+            format_runtime_startup_failure("llama-server exited before readiness", &diagnostics);
+        assert!(message.contains("diffusion-модель"));
+        assert!(message.contains("ComfyUI/diffusers"));
     }
 
     #[test]

@@ -645,6 +645,22 @@ const app = {
         }
     },
 
+    isDiffusionModel(model) {
+        const architecture = String(model.architecture || '').toLowerCase();
+        const name = String(model.display_name || model.path || '').toLowerCase();
+        const families = [
+            'ltxv', 'ltx', 'wan', 'hunyuan_video', 'hunyuanvideo', 'cogvideox',
+            'mochi', 'animatediff', 'svd', 'stable_diffusion', 'sdxl', 'flux',
+            'pixart', 'auraflow', 'kolors', 'lumina', 'hidream', 'cosmos'
+        ];
+        if (families.some(family =>
+            architecture === family
+            || architecture.startsWith(`${family}_`)
+            || architecture.startsWith(`${family}-`)
+        )) return true;
+        return /(^|[-_/])ltx|wan2|hunyuan.*video|cogvideo|animatediff/.test(name);
+    },
+
     formatContextTokens(tokens) {
         const value = Number(tokens);
         if (!Number.isFinite(value) || value <= 0) return '—';
@@ -1470,8 +1486,15 @@ const app = {
             const projector = model.role === 'projector' || /mmproj/i.test(
                 `${model.display_name || ''} ${model.path || ''}`
             );
+            const diffusion = this.isDiffusionModel(model);
+            const shardTotal = Number(model.shard_total || 0);
+            const shardIndex = Number(model.shard_index || 0);
+            const shardMissing = Number(model.shard_missing || 0);
+            const incompleteShard = shardTotal > 1 && shardMissing > 0;
+            const nonFirstShard = shardTotal > 1 && shardIndex > 1;
+            const blocked = projector || diffusion || incompleteShard || nonFirstShard;
             const card = document.createElement('article');
-            card.className = `model-card${active ? ' is-active' : ''}${projector ? ' is-projector' : ''}`;
+            card.className = `model-card${active ? ' is-active' : ''}${projector ? ' is-projector' : ''}${diffusion ? ' is-diffusion' : ''}`;
 
             const head = document.createElement('div');
             head.className = 'model-card-head';
@@ -1493,6 +1516,21 @@ const app = {
                 badge.className = 'model-badge model-badge-projector';
                 badge.textContent = 'Проектор';
                 head.append(badge);
+            } else if (diffusion) {
+                const badge = document.createElement('span');
+                badge.className = 'model-badge model-badge-warning';
+                badge.textContent = 'Видео / diffusion';
+                head.append(badge);
+            } else if (incompleteShard) {
+                const badge = document.createElement('span');
+                badge.className = 'model-badge model-badge-warning';
+                badge.textContent = 'Набор неполный';
+                head.append(badge);
+            } else if (nonFirstShard) {
+                const badge = document.createElement('span');
+                badge.className = 'model-badge model-badge-warning';
+                badge.textContent = `Часть ${shardIndex} из ${shardTotal}`;
+                head.append(badge);
             } else if (active) {
                 const badge = document.createElement('span');
                 badge.className = 'model-badge';
@@ -1508,7 +1546,13 @@ const app = {
             note.className = 'model-note';
             note.textContent = projector
                 ? 'Файл mmproj дополняет мультимодальную модель и не запускается отдельно. Выберите основной GGUF-файл.'
-                : '';
+                : diffusion
+                    ? 'Это diffusion-модель для видео/изображений. llama.cpp её не запускает; нужен ComfyUI/diffusers. FluxAiBot работает с текстовыми и мультимодальными GGUF.'
+                    : incompleteShard
+                        ? `Набор GGUF неполный: не хватает ${shardMissing} частей. Скачайте все части в одну папку.`
+                        : nonFirstShard
+                            ? `Это часть ${shardIndex} из ${shardTotal}. Запустите первую часть набора — llama.cpp сам найдёт остальные.`
+                            : '';
             const footer = document.createElement('div');
             footer.className = 'model-card-footer';
             const format = document.createElement('span');
@@ -1528,17 +1572,23 @@ const app = {
             start.dataset.modelId = model.id;
             start.textContent = projector
                 ? 'Не запускается отдельно'
-                : active
-                    ? 'Остановить'
-                    : switching
-                        ? 'Переключить на эту'
-                        : ['starting', 'loading', 'stopping'].includes(runtimeState)
-                            ? 'Подождите…'
-                            : 'Запустить';
-            start.disabled = projector || ['starting', 'loading', 'stopping'].includes(runtimeState);
+                : diffusion
+                    ? 'Не поддерживается'
+                    : incompleteShard
+                        ? 'Нет частей набора'
+                        : nonFirstShard
+                            ? 'Выберите 1-ю часть'
+                            : active
+                                ? 'Остановить'
+                                : switching
+                                    ? 'Переключить на эту'
+                                    : ['starting', 'loading', 'stopping'].includes(runtimeState)
+                                        ? 'Подождите…'
+                                        : 'Запустить';
+            start.disabled = blocked || ['starting', 'loading', 'stopping'].includes(runtimeState);
             footer.append(format, start);
             card.append(head, path);
-            if (projector) card.append(note);
+            if (blocked) card.append(note);
             card.append(footer);
             grid.append(card);
         });
@@ -1578,6 +1628,18 @@ const app = {
         }
         if (model.role === 'projector' || /mmproj/i.test(`${model.display_name || ''} ${model.path || ''}`)) {
             this.showMessage('Это файл визуального проектора mmproj, его нельзя запустить отдельно. Выберите основной GGUF-файл модели.');
+            return;
+        }
+        if (this.isDiffusionModel(model)) {
+            this.showMessage('Это diffusion-модель для видео/изображений, а не языковая GGUF. llama.cpp её не запускает; для видео нужен ComfyUI/diffusers.');
+            return;
+        }
+        if (Number(model.shard_total) > 1 && Number(model.shard_index) > 1) {
+            this.showMessage(`Это часть ${model.shard_index} из ${model.shard_total}. Запустите первую часть набора.`);
+            return;
+        }
+        if (Number(model.shard_total) > 1 && Number(model.shard_missing) > 0) {
+            this.showMessage(`Набор GGUF неполный: не хватает ${model.shard_missing} частей. Скачайте все части в одну папку.`);
             return;
         }
         if (button) {
