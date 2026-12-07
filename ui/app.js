@@ -22,6 +22,7 @@ const app = {
     heartbeat: null,
     hubModels: [],
     hubDownloadPoll: null,
+    mediaStatus: null,
     chat: {
         messages: [],
         busy: false,
@@ -39,7 +40,8 @@ const app = {
         await Promise.all([
             this.loadStatus(),
             this.loadIntegrations(),
-            this.loadLmStudioStatus()
+            this.loadLmStudioStatus(),
+            this.loadMediaStatus()
         ]);
         if (this.modelsFolder) await this.scanModels();
         this.startHeartbeat();
@@ -131,7 +133,9 @@ const app = {
             'save-settings': () => this.saveSettings(),
             'collect-diagnostics': () => this.collectDiagnostics(),
             'clear-log': () => this.clearLog(),
-            'clear-chat': () => this.clearChat()
+            'clear-chat': () => this.clearChat(),
+            'open-media-studio': () => this.openMediaStudio(),
+            'stop-media-studio': () => this.stopMediaStudio()
         };
         const handler = actions[action];
         if (handler) handler();
@@ -163,7 +167,8 @@ const app = {
         await Promise.all([
             this.loadStatus(),
             this.loadIntegrations(),
-            this.loadLmStudioStatus()
+            this.loadLmStudioStatus(),
+            this.loadMediaStatus()
         ]);
         this.addLog('Состояние приложения обновлено.');
     },
@@ -816,6 +821,57 @@ const app = {
         empty.append(title, description);
         container.replaceChildren(empty);
         this.updateChatControls(this.status?.runtime_state || 'stopped', this.status || {});
+    },
+
+    async loadMediaStatus() {
+        try {
+            const status = await TauriAPI.invoke('get_media_status');
+            this.mediaStatus = status;
+            this.updateMediaStatus(status);
+        } catch (_) {
+            this.updateMediaStatus({ running: false });
+        }
+    },
+
+    updateMediaStatus(status) {
+        const label = document.getElementById('media-status');
+        const stop = document.getElementById('media-stop');
+        if (!label) return;
+        const running = Boolean(status?.running);
+        if (stop) stop.hidden = !running;
+        if (running) {
+            label.textContent = `Studio запущен: ${status.url || 'http://127.0.0.1:12347'}`;
+        } else if (status?.error) {
+            label.textContent = `Ошибка: ${status.error}`;
+        } else {
+            label.textContent = 'Не запущено';
+        }
+    },
+
+    async openMediaStudio() {
+        const buttons = document.querySelectorAll('[data-action="open-media-studio"]');
+        buttons.forEach(button => { button.disabled = true; });
+        this.showMessage('Запускаем Diffusion Studio…', 'info');
+        try {
+            const url = await TauriAPI.invoke('open_media_studio');
+            await this.loadMediaStatus();
+            this.showMessage('Video Studio открыт. Выберите модель, text encoder и VAE в окне Studio.', 'success');
+            this.addLog(`Diffusion Studio запущен: ${url}`);
+        } catch (error) {
+            this.showMessage(`Не удалось запустить Video Studio: ${this.errorMessage(error)}`);
+        } finally {
+            buttons.forEach(button => { button.disabled = false; });
+        }
+    },
+
+    async stopMediaStudio() {
+        try {
+            await TauriAPI.invoke('stop_media_studio');
+            await this.loadMediaStatus();
+            this.showMessage('Diffusion Studio остановлен.', 'info');
+        } catch (error) {
+            this.showMessage(`Не удалось остановить Video Studio: ${this.errorMessage(error)}`);
+        }
     },
 
     renderChatMessage(role, text) {

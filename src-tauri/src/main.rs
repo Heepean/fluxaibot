@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem},
-    Manager,
+    Manager, WebviewUrl, WebviewWindowBuilder,
 };
 
 #[tauri::command]
@@ -100,6 +100,48 @@ async fn stop_runtime(
     state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
 ) -> Result<serde_json::Value, String> {
     state.stop_runtime().await
+}
+
+#[tauri::command]
+async fn get_media_status(
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+) -> Result<serde_json::Value, String> {
+    let running = state.media_server_running().await?;
+    Ok(serde_json::json!({
+        "running": running,
+        "url": "http://127.0.0.1:12347",
+        "error": state.media_error.read().await.clone(),
+    }))
+}
+
+#[tauri::command]
+async fn open_media_studio(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+) -> Result<String, String> {
+    let url = state.ensure_media_server().await?;
+    if let Some(window) = app.get_webview_window("media") {
+        window.show().map_err(|error| error.to_string())?;
+        window.set_focus().map_err(|error| error.to_string())?;
+        return Ok(url);
+    }
+    let parsed: url::Url = url
+        .parse()
+        .map_err(|error| format!("Invalid media server URL: {error}"))?;
+    WebviewWindowBuilder::new(&app, "media", WebviewUrl::External(parsed))
+        .title("FluxAiBot Video Studio")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(900.0, 600.0)
+        .build()
+        .map_err(|error| format!("Could not open the Video Studio window: {error}"))?;
+    Ok(url)
+}
+
+#[tauri::command]
+async fn stop_media_studio(
+    state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+) -> Result<(), String> {
+    state.stop_media_server().await
 }
 
 #[tauri::command]
@@ -329,6 +371,9 @@ fn main() {
             set_runtime_context_tokens,
             set_runtime_kv_cache,
             stop_runtime,
+            get_media_status,
+            open_media_studio,
+            stop_media_studio,
             scan_models,
             search_huggingface_models,
             start_huggingface_download,

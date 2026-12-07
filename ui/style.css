@@ -2602,6 +2602,64 @@ body::before {
     min-height: 520px;
 }
 
+.media-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(300px, 0.9fr);
+    gap: 28px;
+    padding: 24px;
+}
+
+.media-copy h2,
+.media-help h3 {
+    font-family: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", sans-serif;
+}
+
+.media-copy h2 {
+    margin: 8px 0 10px;
+    font-size: 24px;
+}
+
+.media-copy p,
+.media-help p {
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.6;
+}
+
+.media-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 18px;
+}
+
+.media-actions .subtle-text {
+    margin: 0;
+}
+
+.media-help {
+    padding: 18px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.media-help h3 {
+    margin: 16px 0 6px;
+    font-size: 14px;
+}
+
+.media-help h3:first-child {
+    margin-top: 0;
+}
+
+.media-help code {
+    color: var(--accent);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+
 .chat-bubble {
     border-radius: 9px;
     font-size: 13px;
@@ -2739,6 +2797,10 @@ body::before {
 
     .topbar {
         padding: 0 18px;
+    }
+
+    .media-panel {
+        grid-template-columns: 1fr;
     }
 }
 

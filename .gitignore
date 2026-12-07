@@ -53,3 +53,9 @@ Thumbs.db
 /.heretic-check/
 /.llama-latest/
 /.llama-new-*/
+/.sd-build-*/
+/.sd-output/
+/.wan-test.log
+/.ltx-test.log
+/.sidecar-*
+/.ltx-dl-*

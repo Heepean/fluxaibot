@@ -8,6 +8,10 @@
   "cuda_sha256": "b7da063c1b2892c435b162c94abe4e315d893f8fe0dfe5c10b31fab887edd41a",
   "cuda_version": "0.9.0",
   "cuda_legacy": true,
+  "sd_server_sha256": "511420fc3e8d05267b60db5a0bf868d76ce3ff47d2bd46b44d4ebbcd9471ece1",
+  "sd_server_version": "1.0.0",
+  "sd_server_source": "https://github.com/leejet/stable-diffusion.cpp",
+  "sd_server_source_commit": "da1c031c0b1b0d3c4ee1a8fdfaa124be8eb8c723",
   "cuda_dependencies": [
     {
       "filename": "cublas64_13.dll",

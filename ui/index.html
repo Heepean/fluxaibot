@@ -31,6 +31,10 @@
                     <span class="nav-icon" aria-hidden="true">✎</span>
                     <span>Чат</span>
                 </button>
+                <button class="nav-item" type="button" data-section="media">
+                    <span class="nav-icon" aria-hidden="true">▧</span>
+                    <span>Видео и фото</span>
+                </button>
                 <button class="nav-item" type="button" data-section="models">
                     <span class="nav-icon" aria-hidden="true">▤</span>
                     <span>Модели</span>
@@ -223,6 +227,36 @@
                                 <button class="btn btn-primary" type="submit" id="chat-send">Отправить</button>
                             </div>
                         </form>
+                    </article>
+                </section>
+
+                <section id="media" class="section" data-page-title="Видео и фото" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <p class="eyebrow">DIFFUSION STUDIO</p>
+                            <h1>Видео и изображения</h1>
+                            <p class="page-description">Модели LTX Video, Wan Video, FLUX и другие diffusion-GGUF запускаются в отдельном встроенном движке stable-diffusion.cpp. Это не llama.cpp и не текстовый чат.</p>
+                        </div>
+                        <button class="btn btn-primary" type="button" data-action="open-media-studio">Открыть Video Studio</button>
+                    </div>
+                    <article class="panel media-panel">
+                        <div class="media-copy">
+                            <span class="eyebrow">STABLE DIFFUSION STUDIO</span>
+                            <h2>Генерация видео и изображений</h2>
+                            <p>Встроенный движок работает локально на Vulkan. Модель, text encoder и VAE выбираются в окне Studio; папка моделей подставляется автоматически.</p>
+                            <div class="media-actions">
+                                <button class="btn btn-primary" type="button" data-action="open-media-studio">Открыть Video Studio</button>
+                                <button class="btn btn-secondary" type="button" data-action="stop-media-studio" id="media-stop">Остановить</button>
+                                <span class="subtle-text" id="media-status">Не запущено</span>
+                            </div>
+                        </div>
+                        <div class="media-help">
+                            <h3>Что нужно для Wan 2.2 TI2V 5B</h3>
+                            <p><code>Wan2.2-TI2V-5B-*.gguf</code> + <code>umt5-xxl-encoder-Q4_K_M.gguf</code> + <code>wan2.2_vae.safetensors</code></p>
+                            <h3>Что нужно для LTX 2.3</h3>
+                            <p><code>ltx-2.3-*.gguf</code> + Gemma 3 12B GGUF + <code>ltx-2.3-*_embeddings_connectors.safetensors</code> + <code>ltx-2.3-*_video_vae.safetensors</code> (+ audio VAE для звука)</p>
+                            <p class="subtle-text">Файлы должны лежать в папке моделей. Для Wan sidecar-файлы уже скачаны в <code>text_encoders</code> и <code>vae</code>; для LTX при необходимости скачайте Gemma 3 12B и компоненты LTX.</p>
+                        </div>
                     </article>
                 </section>
 

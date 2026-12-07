@@ -39,6 +39,10 @@ const RUNTIME_MANIFEST: &str = include_str!("../resources/runtime-manifest.json"
 const EMBEDDED_CPU_RUNTIME_ID: u16 = 101;
 const EMBEDDED_VULKAN_RUNTIME_ID: u16 = 102;
 const EMBEDDED_CUDA_RUNTIME_ID: u16 = 103;
+const EMBEDDED_MEDIA_SERVER_ID: u16 = 110;
+const MEDIA_SERVER_LABEL: &str = "sd-server";
+const MEDIA_SERVER_PORT: u16 = 12347;
+const MEDIA_SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 async fn load_or_create_api_token(storage: &Storage) -> AppResult<TokenManager> {
     if let Some(token) = storage.get_setting(API_TOKEN_SETTING).await? {
@@ -85,6 +89,13 @@ struct RuntimeManifest {
     cuda_sha256: Option<String>,
     #[serde(default)]
     cuda_dependencies: Vec<RuntimeDependency>,
+    #[serde(default)]
+    sd_server_sha256: Option<String>,
+    #[serde(default)]
+    sd_server_version: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    sd_server_source_commit: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +128,7 @@ pub struct AppState {
     pub runtime_kv_cache: Arc<RwLock<KvCacheMode>>,
     pub runtime_effective_kv_cache: Arc<RwLock<Option<KvCacheMode>>>,
     pub runtime_effective_load_mode: Arc<RwLock<Option<LoadMode>>>,
+    pub media_error: Arc<RwLock<Option<String>>>,
     pub models_folder: Arc<RwLock<Option<PathBuf>>>,
     pub model_roots: Arc<RwLock<Vec<PathBuf>>>,
     pub discovered_models: Arc<RwLock<Vec<ModelRecord>>>,
@@ -213,6 +225,7 @@ impl AppState {
             runtime_kv_cache: Arc::new(RwLock::new(runtime_kv_cache)),
             runtime_effective_kv_cache: Arc::new(RwLock::new(None)),
             runtime_effective_load_mode: Arc::new(RwLock::new(None)),
+            media_error: Arc::new(RwLock::new(None)),
             models_folder: Arc::new(RwLock::new(models_folder)),
             model_roots: Arc::new(RwLock::new(Vec::new())),
             discovered_models: Arc::new(RwLock::new(Vec::new())),
@@ -1149,6 +1162,108 @@ impl AppState {
         Ok(json!({"status": "stopped"}))
     }
 
+    pub async fn media_server_running(&self) -> AppResult<bool> {
+        self.supervisor.is_running(MEDIA_SERVER_LABEL).await
+    }
+
+    pub async fn stop_media_server(&self) -> AppResult<()> {
+        *self.media_error.write().await = None;
+        if self.supervisor.is_running(MEDIA_SERVER_LABEL).await? {
+            self.supervisor.kill(MEDIA_SERVER_LABEL).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn ensure_media_server(&self) -> AppResult<String> {
+        let manifest: RuntimeManifest = serde_json::from_str(RUNTIME_MANIFEST)
+            .map_err(|e| format!("Invalid bundled runtime manifest: {e}"))?;
+        let expected_sha256 = manifest
+            .sd_server_sha256
+            .as_deref()
+            .ok_or_else(|| "No diffusion media server is bundled".to_string())?;
+        let version = manifest.sd_server_version.as_deref().unwrap_or("1.0.0");
+        let filename = format!("sd-server-{version}-{expected_sha256}.exe");
+        let binary = embedded_runtime_resource(EMBEDDED_MEDIA_SERVER_ID)?;
+        let executable = extract_runtime_dependency(
+            self.storage.data_dir(),
+            &filename,
+            binary,
+            expected_sha256,
+        )?;
+
+        if !self.supervisor.is_running(MEDIA_SERVER_LABEL).await? {
+            let model_dir = self
+                .models_folder
+                .read()
+                .await
+                .clone()
+                .unwrap_or_else(|| self.storage.data_dir().join("models"));
+            let model_dir_text = model_dir
+                .to_string_lossy()
+                .trim_start_matches("\\\\?\\")
+                .to_string();
+            let output_dir = self.storage.data_dir().join("media");
+            std::fs::create_dir_all(&output_dir)
+                .map_err(|e| format!("Cannot create media output directory: {e}"))?;
+            let output_text = output_dir
+                .to_string_lossy()
+                .trim_start_matches("\\\\?\\")
+                .to_string();
+            let env_allowlist = ["SystemRoot", "PATH", "TEMP", "TMP"]
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            let args = vec![
+                OsString::from("--model-dir"),
+                OsString::from(&model_dir_text),
+                OsString::from("--output-dir"),
+                OsString::from(&output_text),
+                OsString::from("--listen-ip"),
+                OsString::from("127.0.0.1"),
+                OsString::from("--listen-port"),
+                OsString::from(MEDIA_SERVER_PORT.to_string()),
+                OsString::from("--offload-to-cpu"),
+            ];
+            *self.media_error.write().await = None;
+            if let Err(error) = self
+                .supervisor
+                .spawn(
+                    MEDIA_SERVER_LABEL,
+                    executable,
+                    args,
+                    &env_allowlist,
+                    Some(model_dir.clone()),
+                )
+                .await
+            {
+                *self.media_error.write().await = Some(error.clone());
+                return Err(error);
+            }
+        }
+
+        let url = format!("http://127.0.0.1:{MEDIA_SERVER_PORT}");
+        let deadline = Instant::now() + MEDIA_SERVER_READY_TIMEOUT;
+        loop {
+            let attempt_error = match self.http_client.get(&url).send().await {
+                Ok(response) if response.status().is_success() => return Ok(url),
+                Ok(response) => Some(format!("media server returned {}", response.status())),
+                Err(error) => Some(error.to_string()),
+            };
+            if Instant::now() >= deadline {
+                let _ = self.supervisor.kill(MEDIA_SERVER_LABEL).await;
+                let last_error =
+                    attempt_error.unwrap_or_else(|| "media server did not start".to_string());
+                let error = format!(
+                    "Diffusion Studio did not become ready within {} seconds: {last_error}",
+                    MEDIA_SERVER_READY_TIMEOUT.as_secs()
+                );
+                *self.media_error.write().await = Some(error.clone());
+                return Err(error);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
     pub async fn scan_models(&self, folders: &[String]) -> AppResult<serde_json::Value> {
         if folders.is_empty() {
             return Err("Select at least one folder to scan for GGUF models".to_string());
@@ -1203,6 +1318,9 @@ impl AppState {
         }
         if let Err(error) = self.stop_runtime().await {
             eprintln!("Failed to stop llama-server during shutdown: {error}");
+        }
+        if let Err(error) = self.stop_media_server().await {
+            eprintln!("Failed to stop the diffusion media server during shutdown: {error}");
         }
         self.storage.close().await;
     }
@@ -1262,11 +1380,11 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
             .follow_links(false)
             .into_iter()
             .filter_entry(|entry| {
-                !entry.file_type().is_dir()
-                    || !entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(".fluxaibot-")
+                if !entry.file_type().is_dir() {
+                    return true;
+                }
+                let name = entry.file_name().to_string_lossy();
+                !name.starts_with(".fluxaibot-") && !is_media_sidecar_directory(&name)
             })
         {
             let entry = entry.map_err(|e| format!("Failed while scanning {folder}: {e}"))?;
@@ -1286,6 +1404,9 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
                 .path()
                 .canonicalize()
                 .map_err(|e| format!("Cannot resolve model path: {e}"))?;
+            if parse_gguf_shard(&path).is_some_and(|shard| shard.index > 1) {
+                continue;
+            }
             if !path.starts_with(&root) {
                 return Err("Model path escaped the selected folder".to_string());
             }
@@ -1394,6 +1515,21 @@ fn parse_gguf_shard(path: &Path) -> Option<GgufShardInfo> {
         index_width: index_text.len(),
         total_width: total_text.len(),
     })
+}
+
+fn is_media_sidecar_directory(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "text_encoders"
+            | "vae"
+            | "vae_approx"
+            | "loras"
+            | "embeddings"
+            | "controlnet"
+            | "upscale_models"
+            | "taesd"
+            | "clip_vision"
+    )
 }
 
 fn missing_shard_parts(path: &Path) -> Vec<String> {
@@ -2236,6 +2372,16 @@ mod tests {
         assert!(warning.contains("4096"));
         assert!(warning.contains("8192"));
         assert!(validate_model_context(&path, 4096).unwrap().is_none());
+    }
+
+    #[test]
+    fn media_sidecar_directories_are_not_listed_as_models() {
+        assert!(is_media_sidecar_directory("text_encoders"));
+        assert!(is_media_sidecar_directory("VAE"));
+        assert!(is_media_sidecar_directory("vae_approx"));
+        assert!(is_media_sidecar_directory("loras"));
+        assert!(!is_media_sidecar_directory("models"));
+        assert!(!is_media_sidecar_directory("diffusion_models"));
     }
 
     #[test]
