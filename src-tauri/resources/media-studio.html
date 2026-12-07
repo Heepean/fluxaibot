@@ -83,7 +83,8 @@
         box-shadow: 0 16px 50px rgba(0, 0, 0, 0.24);
     }
     .controls { padding: 20px; }
-    .model-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .model-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+    #modelSelect { width: auto; min-width: 210px; font-size: 12px; }
     .model-badge {
         display: inline-flex; align-items: center; gap: 7px;
         border: 1px solid rgba(79, 140, 255, 0.32);
@@ -214,6 +215,10 @@
     <div class="studio">
         <section class="card controls">
             <div class="model-row">
+                <select id="modelSelect" aria-label="Model">
+                    <option value="wan">Wan 2.2 TI2V 5B</option>
+                    <option value="ltx">LTX 2.3 Distilled 1.1</option>
+                </select>
                 <span class="model-badge" id="modelBadge" data-state="loading"><span class="dot"></span><span id="modelName">Wan 2.2 TI2V 5B</span></span>
                 <span class="hint" id="modelHint" style="margin:0"></span>
             </div>
@@ -269,9 +274,9 @@
 (() => {
     const STRINGS = {
         en: {
-            title: "FluxAiBot Video Studio", subtitle: "Local Wan 2.2 video generation", language: "Language",
+            title: "FluxAiBot Video Studio", subtitle: "Local video generation", language: "Language",
             eyebrow: "WAN 2.2 · LOCAL DIFFUSION", heading: "Describe the video once. The rest is automatic.",
-            intro: "Type a prompt, choose a speed preset and generate. The local Wan model, text encoder and VAE are selected automatically.",
+            intro: "Type a prompt, choose a speed preset and generate. Wan 2.2 or LTX 2.3, the text encoder and VAE are selected automatically.",
             promptPlaceholder: "A cinematic shot of a red fox walking through snowy woods, soft morning light, slow camera movement",
             fast: "Fast", fastHint: "Quick preview", balanced: "Balanced", balancedHint: "Good quality", quality: "Quality", qualityHint: "Slow, best detail",
             advanced: "Advanced settings", negative: "Negative prompt", steps: "Steps", frames: "Frames", width: "Width", height: "Height", fps: "FPS", seed: "Seed (empty = random)",
@@ -283,9 +288,9 @@
             error: "Error", missingFiles: "Missing files: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Loading model…"
         },
         ru: {
-            title: "FluxAiBot Video Studio", subtitle: "Локальная генерация видео Wan 2.2", language: "Язык",
+            title: "FluxAiBot Video Studio", subtitle: "Локальная генерация видео", language: "Язык",
             eyebrow: "WAN 2.2 · ЛОКАЛЬНАЯ DIFFUSION", heading: "Опишите видео один раз. Остальное — автоматически.",
-            intro: "Введите промпт, выберите пресет скорости и нажмите «Сгенерировать». Модель Wan, text encoder и VAE выберутся сами.",
+            intro: "Введите промпт, выберите пресет скорости и нажмите «Сгенерировать». Wan 2.2 или LTX 2.3, text encoder и VAE выберутся сами.",
             promptPlaceholder: "Кинематографичный кадр: рыжий лис идёт по заснеженному лесу, мягкий утренний свет, медленное движение камеры",
             fast: "Быстро", fastHint: "Быстрый превью", balanced: "Баланс", balancedHint: "Хорошее качество", quality: "Качество", qualityHint: "Долго, максимум деталей",
             advanced: "Дополнительные настройки", negative: "Негативный промпт", steps: "Шаги", frames: "Кадры", width: "Ширина", height: "Высота", fps: "FPS", seed: "Seed (пусто = случайно)",
@@ -411,9 +416,16 @@
     };
 
     const PRESETS = {
-        fast: { width: 480, height: 320, frames: 9, fps: 8, steps: 4 },
-        balanced: { width: 832, height: 480, frames: 33, fps: 16, steps: 8 },
-        quality: { width: 1280, height: 704, frames: 121, fps: 24, steps: 20 }
+        wan: {
+            fast: { width: 480, height: 320, frames: 9, fps: 8, steps: 4 },
+            balanced: { width: 832, height: 480, frames: 33, fps: 16, steps: 8 },
+            quality: { width: 1280, height: 704, frames: 121, fps: 24, steps: 20 }
+        },
+        ltx: {
+            fast: { width: 512, height: 320, frames: 9, fps: 8, steps: 4 },
+            balanced: { width: 768, height: 512, frames: 33, fps: 8, steps: 8 },
+            quality: { width: 1280, height: 704, frames: 121, fps: 24, steps: 20 }
+        }
     };
 
     const $ = id => document.getElementById(id);
@@ -425,7 +437,8 @@
     let pollTimer = null;
     let startedAt = 0;
     let preset = 'fast';
-    let files = {};
+    let model = 'wan';
+    let catalog = {};
 
     function t(key, vars = {}) {
         let value = (STRINGS[locale] && STRINGS[locale][key]) || STRINGS.en[key] || key;
@@ -463,7 +476,7 @@
 
     function applyPreset(name) {
         preset = name;
-        const value = PRESETS[name];
+        const value = PRESETS[model]?.[name];
         if (!value) return;
         $('width').value = value.width;
         $('height').value = value.height;
@@ -478,36 +491,59 @@
         document.querySelectorAll('.preset').forEach(button => button.classList.remove('active'));
     }
 
+    function applyModel() {
+        const current = catalog[model];
+        const badge = $('modelBadge');
+        if (!current || current.missing.length) {
+            const missing = current ? current.missing : [model === 'wan' ? 'Wan 2.2' : 'LTX 2.3'];
+            badge.dataset.state = 'missing';
+            $('modelName').textContent = model === 'wan' ? 'Wan 2.2 TI2V 5B' : 'LTX 2.3 Distilled 1.1';
+            $('modelHint').textContent = '';
+            setStatus('missing');
+            setError(t('missingFiles', {files: missing.join(', ')}));
+            $('generate').disabled = true;
+            return;
+        }
+        badge.dataset.state = 'ready';
+        $('modelName').textContent = current.diffusion.name.replace(/\.gguf$/i, '');
+        $('modelHint').textContent = current.hint;
+        setStatus('ready');
+        setError('');
+        $('generate').disabled = false;
+        applyPreset(preset || 'fast');
+    }
+
     async function loadCatalog() {
         setStatus('loading');
-        const badge = $('modelBadge');
-        badge.dataset.state = 'loading';
+        $('modelBadge').dataset.state = 'loading';
         try {
             const response = await fetch('sdcpp/v1/model-files');
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();
             const list = Array.isArray(data.files) ? data.files : [];
-            files.diffusion = list.find(file => file.category === 'diffusion_models' && /wan2\.2/i.test(file.name) && /ti2v|5b/i.test(file.name))
+            const wanDiffusion = list.find(file => file.category === 'diffusion_models' && /wan2\.2/i.test(file.name) && /ti2v|5b/i.test(file.name))
                 || list.find(file => file.category === 'diffusion_models' && /wan2\.2/i.test(file.name));
-            files.t5 = list.find(file => file.category === 'text_encoders' && /umt5/i.test(file.name));
-            files.vae = list.find(file => file.category === 'vae' && /wan.*2\.2.*vae|wan2\.2_vae/i.test(file.name))
+            const wanT5 = list.find(file => file.category === 'text_encoders' && /umt5/i.test(file.name));
+            const wanVae = list.find(file => file.category === 'vae' && /wan.*2\.2.*vae|wan2\.2_vae/i.test(file.name))
                 || list.find(file => file.category === 'vae' && /wan/i.test(file.name));
-            if (!files.diffusion || !files.t5 || !files.vae) {
-                const missing = [!files.diffusion && 'Wan 2.2', !files.t5 && 'UMT5', !files.vae && 'Wan VAE'].filter(Boolean).join(', ');
-                badge.dataset.state = 'missing';
-                $('modelName').textContent = t('modelMissing');
-                $('modelHint').textContent = '';
-                setStatus('missing');
-                setError(t('missingFiles', {files: missing}));
-                $('generate').disabled = true;
-                return;
-            }
-            badge.dataset.state = 'ready';
-            $('modelName').textContent = files.diffusion.name.replace(/\.gguf$/i, '');
-            $('modelHint').textContent = `${files.t5.name} · ${files.vae.name}`;
-            setStatus('ready');
-            setError('');
-            $('generate').disabled = false;
+            const ltxDiffusion = list.find(file => file.category === 'diffusion_models' && /ltx-2\.3/i.test(file.name));
+            const ltxLlm = list.find(file => file.category === 'text_encoders' && /gemma-3-12b/i.test(file.name));
+            const ltxConnectors = list.find(file => file.category === 'text_encoders' && /ltx.*embeddings_connectors/i.test(file.name));
+            const ltxVae = list.find(file => file.category === 'vae' && /ltx.*video_vae/i.test(file.name));
+            const ltxAudio = list.find(file => file.category === 'vae' && /ltx.*audio_vae/i.test(file.name));
+            catalog = {
+                wan: {
+                    diffusion: wanDiffusion, t5: wanT5, vae: wanVae,
+                    missing: [!wanDiffusion && 'Wan 2.2', !wanT5 && 'UMT5', !wanVae && 'Wan VAE'].filter(Boolean),
+                    hint: [wanT5?.name, wanVae?.name].filter(Boolean).join(' · ')
+                },
+                ltx: {
+                    diffusion: ltxDiffusion, llm: ltxLlm, connectors: ltxConnectors, vae: ltxVae, audio: ltxAudio,
+                    missing: [!ltxDiffusion && 'LTX 2.3', !ltxLlm && 'Gemma 3 12B', !ltxConnectors && 'LTX connectors', !ltxVae && 'LTX video VAE'].filter(Boolean),
+                    hint: [ltxLlm?.name, ltxVae?.name].filter(Boolean).join(' · ')
+                }
+            };
+            applyModel();
         } catch (error) {
             $('modelBadge').dataset.state = 'missing';
             setStatus('failed');
@@ -593,7 +629,8 @@
     }
 
     async function generate() {
-        if (!files.diffusion || !files.t5 || !files.vae) return;
+        const current = catalog[model];
+        if (!current || current.missing.length) return;
         const prompt = $('prompt').value.trim();
         if (!prompt) { setStatus('noPrompt'); $('prompt').focus(); return; }
         setError('');
@@ -606,6 +643,20 @@
         setStatus('generating');
         startedAt = Date.now();
         const seed = $('seed').value.trim();
+        const models = {diffusion_model: current.diffusion.id};
+        let recipe = 'wan22-ti2v-5b';
+        let cfgScale = 5;
+        if (model === 'wan') {
+            models.t5xxl = current.t5.id;
+            models.vae = current.vae.id;
+        } else {
+            recipe = 'ltx23-distilled';
+            cfgScale = 1;
+            models.llm = current.llm.id;
+            models.embeddings_connectors = current.connectors.id;
+            models.vae = current.vae.id;
+            if (current.audio) models.audio_vae = current.audio.id;
+        }
         const body = {
             prompt,
             negative_prompt: $('negative').value.trim(),
@@ -614,15 +665,8 @@
             video_frames: Number($('frames').value),
             steps: Number($('steps').value),
             fps: Number($('fps').value),
-            cfg_scale: 5,
-            model: {
-                recipe: 'wan22-ti2v-5b',
-                models: {
-                    diffusion_model: files.diffusion.id,
-                    t5xxl: files.t5.id,
-                    vae: files.vae.id
-                }
-            }
+            cfg_scale: cfgScale,
+            model: {recipe, models}
         };
         if (seed) body.seed = Number(seed);
         try {
@@ -664,6 +708,10 @@
     $('generate').addEventListener('click', generate);
     $('cancel').addEventListener('click', cancel);
     $('language').addEventListener('change', event => applyLocale(event.target.value));
+    $('modelSelect').addEventListener('change', event => {
+        model = event.target.value === 'ltx' ? 'ltx' : 'wan';
+        applyModel();
+    });
 
     applyLocale(locale);
     applyPreset('fast');
