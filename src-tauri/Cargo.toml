@@ -1,6 +1,6 @@
 [package]
 name = "local_ai_hub"
-version = "1.2.4"
+version = "1.2.5"
 edition = "2021"
 license = "MIT"
 description = "Local AI Hub — Windows desktop app for GGUF models and coding-agent integrations"

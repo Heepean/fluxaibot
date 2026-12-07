@@ -112,7 +112,18 @@
     textarea:focus, input:focus { border-color: rgba(79, 140, 255, 0.70); box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.14); }
     #prompt { min-height: 104px; resize: vertical; line-height: 1.5; font-size: 14px; }
     #negative { min-height: 60px; resize: vertical; font-size: 12px; }
-    .preset-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+    .preset-group { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+    .upload-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+    .upload {
+        position: relative; display: flex; flex-direction: column; gap: 3px;
+        border: 1px dashed var(--border); border-radius: 10px;
+        padding: 10px 11px; cursor: pointer; background: rgba(255,255,255,0.02);
+        transition: 0.15s ease; overflow: hidden;
+    }
+    .upload:hover { border-color: rgba(79,140,255,0.45); background: rgba(79,140,255,0.05); }
+    .upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+    .upload span { font-size: 11.5px; color: var(--text); font-weight: 600; }
+    .upload small { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .preset {
         border: 1px solid var(--border);
         border-radius: 10px;
@@ -216,22 +227,30 @@
         <section class="card controls">
             <div class="model-row">
                 <select id="modelSelect" aria-label="Model">
-                    <option value="wan">Wan 2.2 TI2V 5B</option>
-                    <option value="ltx">LTX 2.3 Distilled 1.1</option>
+                    <option value="vace">Wan 2.1 VACE 1.3B</option>
                 </select>
-                <span class="model-badge" id="modelBadge" data-state="loading"><span class="dot"></span><span id="modelName">Wan 2.2 TI2V 5B</span></span>
+                <span class="model-badge" id="modelBadge" data-state="loading"><span class="dot"></span><span id="modelName">Wan 2.1 VACE 1.3B</span></span>
                 <span class="hint" id="modelHint" style="margin:0"></span>
             </div>
             <textarea id="prompt" data-i18n-placeholder="promptPlaceholder" placeholder="A cinematic shot of a red fox walking through snowy woods, soft morning light, slow camera movement"></textarea>
+            <div class="upload-grid">
+                <label class="upload">
+                    <input id="imageFile" type="file" accept="image/*">
+                    <span data-i18n="uploadImage">Фото (начальный кадр)</span>
+                    <small id="imageName" data-i18n="uploadImageHint">Можно добавить фото</small>
+                </label>
+                <label class="upload">
+                    <input id="videoFile" type="file" accept="video/*">
+                    <span data-i18n="uploadVideo">Видео для редактирования</span>
+                    <small id="videoName" data-i18n="uploadVideoHint">Можно добавить видео</small>
+                </label>
+            </div>
             <div class="preset-group" id="presets">
-                <button class="preset active" type="button" data-preset="fast">
-                    <strong data-i18n="fast">Fast</strong><span data-i18n="fastHint">Quick preview</span>
+                <button class="preset active" type="button" data-aspect="16:9">
+                    <strong>16:9</strong><span>832×480</span>
                 </button>
-                <button class="preset" type="button" data-preset="balanced">
-                    <strong data-i18n="balanced">Balanced</strong><span data-i18n="balancedHint">Good quality</span>
-                </button>
-                <button class="preset" type="button" data-preset="quality">
-                    <strong data-i18n="quality">Quality</strong><span data-i18n="qualityHint">Slow, best detail</span>
+                <button class="preset" type="button" data-aspect="9:16">
+                    <strong>9:16</strong><span>480×832</span>
                 </button>
             </div>
             <details>
@@ -276,13 +295,14 @@
         en: {
             title: "FluxAiBot Video Studio", subtitle: "Local video generation", language: "Language",
             eyebrow: "WAN 2.2 · LOCAL DIFFUSION", heading: "Describe the video once. The rest is automatic.",
-            intro: "Type a prompt, choose a speed preset and generate. Wan 2.2 or LTX 2.3, the text encoder and VAE are selected automatically.",
+            intro: "Type a prompt, add a photo or video if needed, choose 16:9 or 9:16 and generate. Wan 2.1 VACE, UMT5 and VAE are selected automatically.",
             promptPlaceholder: "A cinematic shot of a red fox walking through snowy woods, soft morning light, slow camera movement",
+            uploadImage: "Photo (start frame)", uploadImageHint: "Add a photo", uploadVideo: "Video to edit", uploadVideoHint: "Add a video", vaceFrameLimit: "With a photo or video VACE supports up to 9 frames on this PC. Reduce frames to 9.",
             fast: "Fast", fastHint: "Quick preview", balanced: "Balanced", balancedHint: "Good quality", quality: "Quality", qualityHint: "Slow, best detail",
             advanced: "Advanced settings", negative: "Negative prompt", steps: "Steps", frames: "Frames", width: "Width", height: "Height", fps: "FPS", seed: "Seed (empty = random)",
             generate: "Generate video", cancel: "Cancel", ready: "Ready", result: "Result", download: "Download", empty: "Your video will appear here.",
             hint: "The first run loads the model; later runs reuse it. Keep this window open while generating.",
-            loading: "Checking local models…", missing: "Wan 2.2 components not found. Open “Video & photo” and make sure the model, UMT5 and Wan VAE are in the model folder.",
+            loading: "Checking local models…", missing: "VACE components not found. Make sure Wan 2.1 VACE 1.3B, UMT5 and Wan 2.1 VAE are in the model folder.",
             noPrompt: "Write a prompt first.", generating: "Generating", completed: "Video is ready.", failed: "Generation failed.", cancelled: "Cancelled.",
             stage: "Stage", elapsed: "Elapsed", custom: "Custom", selected: "Selected", canceling: "Cancelling…",
             error: "Error", missingFiles: "Missing files: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Loading model…"
@@ -290,13 +310,14 @@
         ru: {
             title: "FluxAiBot Video Studio", subtitle: "Локальная генерация видео", language: "Язык",
             eyebrow: "WAN 2.2 · ЛОКАЛЬНАЯ DIFFUSION", heading: "Опишите видео один раз. Остальное — автоматически.",
-            intro: "Введите промпт, выберите пресет скорости и нажмите «Сгенерировать». Wan 2.2 или LTX 2.3, text encoder и VAE выберутся сами.",
+            intro: "Введите промпт, при необходимости добавьте фото или видео, выберите 16:9 или 9:16 и нажмите «Сгенерировать». Wan 2.1 VACE, UMT5 и VAE выберутся сами.",
             promptPlaceholder: "Кинематографичный кадр: рыжий лис идёт по заснеженному лесу, мягкий утренний свет, медленное движение камеры",
+            uploadImage: "Фото (начальный кадр)", uploadImageHint: "Можно добавить фото", uploadVideo: "Видео для редактирования", uploadVideoHint: "Можно добавить видео", vaceFrameLimit: "С фото или видео VACE на этом ПК поддерживает максимум 9 кадров. Уменьшите количество кадров до 9.",
             fast: "Быстро", fastHint: "Быстрый превью", balanced: "Баланс", balancedHint: "Хорошее качество", quality: "Качество", qualityHint: "Долго, максимум деталей",
             advanced: "Дополнительные настройки", negative: "Негативный промпт", steps: "Шаги", frames: "Кадры", width: "Ширина", height: "Высота", fps: "FPS", seed: "Seed (пусто = случайно)",
             generate: "Сгенерировать видео", cancel: "Отмена", ready: "Готово", result: "Результат", download: "Скачать", empty: "Здесь появится ваше видео.",
             hint: "Первый запуск загружает модель, следующие используют её повторно. Не закрывайте окно во время генерации.",
-            loading: "Проверяем локальные модели…", missing: "Компоненты Wan 2.2 не найдены. Откройте «Видео и фото» и убедитесь, что модель, UMT5 и Wan VAE лежат в папке моделей.",
+            loading: "Проверяем локальные модели…", missing: "Компоненты VACE не найдены. Убедитесь, что Wan 2.1 VACE 1.3B, UMT5 и Wan 2.1 VAE лежат в папке моделей.",
             noPrompt: "Сначала напишите промпт.", generating: "Генерация", completed: "Видео готово.", failed: "Ошибка генерации.", cancelled: "Отменено.",
             stage: "Этап", elapsed: "Прошло", custom: "Свои настройки", selected: "Выбрано", canceling: "Отменяем…",
             error: "Ошибка", missingFiles: "Не хватает файлов: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Загружаем модель…"
@@ -415,17 +436,9 @@
         }
     };
 
-    const PRESETS = {
-        wan: {
-            fast: { width: 480, height: 320, frames: 9, fps: 8, steps: 4 },
-            balanced: { width: 832, height: 480, frames: 33, fps: 16, steps: 8 },
-            quality: { width: 1280, height: 704, frames: 121, fps: 24, steps: 20 }
-        },
-        ltx: {
-            fast: { width: 512, height: 320, frames: 9, fps: 8, steps: 4 },
-            balanced: { width: 768, height: 512, frames: 33, fps: 8, steps: 8 },
-            quality: { width: 1280, height: 704, frames: 121, fps: 24, steps: 20 }
-        }
+    const ASPECTS = {
+        '16:9': { width: 832, height: 480 },
+        '9:16': { width: 480, height: 832 }
     };
 
     const $ = id => document.getElementById(id);
@@ -436,9 +449,10 @@
     let jobId = null;
     let pollTimer = null;
     let startedAt = 0;
-    let preset = 'fast';
-    let model = 'wan';
+    let aspect = '16:9';
     let catalog = {};
+    let imageData = null;
+    let videoData = null;
 
     function t(key, vars = {}) {
         let value = (STRINGS[locale] && STRINGS[locale][key]) || STRINGS.en[key] || key;
@@ -474,33 +488,26 @@
         $('bar').style.width = `${Math.max(0, Math.min(100, percent))}%`;
     }
 
-    function applyPreset(name) {
-        preset = name;
-        const value = PRESETS[model]?.[name];
+    function applyAspect(name) {
+        const value = ASPECTS[name];
         if (!value) return;
+        aspect = name;
         $('width').value = value.width;
         $('height').value = value.height;
-        $('frames').value = value.frames;
-        $('fps').value = value.fps;
-        $('steps').value = value.steps;
-        document.querySelectorAll('.preset').forEach(button => button.classList.toggle('active', button.dataset.preset === name));
-    }
-
-    function markCustom() {
-        preset = null;
-        document.querySelectorAll('.preset').forEach(button => button.classList.remove('active'));
+        document.querySelectorAll('.preset').forEach(button =>
+            button.classList.toggle('active', button.dataset.aspect === name)
+        );
     }
 
     function applyModel() {
-        const current = catalog[model];
+        const current = catalog.vace;
         const badge = $('modelBadge');
         if (!current || current.missing.length) {
-            const missing = current ? current.missing : [model === 'wan' ? 'Wan 2.2' : 'LTX 2.3'];
             badge.dataset.state = 'missing';
-            $('modelName').textContent = model === 'wan' ? 'Wan 2.2 TI2V 5B' : 'LTX 2.3 Distilled 1.1';
+            $('modelName').textContent = 'Wan 2.1 VACE 1.3B';
             $('modelHint').textContent = '';
             setStatus('missing');
-            setError(t('missingFiles', {files: missing.join(', ')}));
+            setError(t('missingFiles', {files: current ? current.missing.join(', ') : 'VACE 1.3B'}));
             $('generate').disabled = true;
             return;
         }
@@ -510,38 +517,24 @@
         setStatus('ready');
         setError('');
         $('generate').disabled = false;
-        applyPreset(preset || 'fast');
     }
 
     async function loadCatalog() {
         setStatus('loading');
         $('modelBadge').dataset.state = 'loading';
         try {
+            await fetch('sdcpp/v1/models/refresh', {method: 'POST'}).catch(() => {});
             const response = await fetch('sdcpp/v1/model-files');
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();
             const list = Array.isArray(data.files) ? data.files : [];
-            const wanDiffusion = list.find(file => file.category === 'diffusion_models' && /wan2\.2/i.test(file.name) && /ti2v|5b/i.test(file.name))
-                || list.find(file => file.category === 'diffusion_models' && /wan2\.2/i.test(file.name));
-            const wanT5 = list.find(file => file.category === 'text_encoders' && /umt5/i.test(file.name));
-            const wanVae = list.find(file => file.category === 'vae' && /wan.*2\.2.*vae|wan2\.2_vae/i.test(file.name))
-                || list.find(file => file.category === 'vae' && /wan/i.test(file.name));
-            const ltxDiffusion = list.find(file => file.category === 'diffusion_models' && /ltx-2\.3/i.test(file.name));
-            const ltxLlm = list.find(file => file.category === 'text_encoders' && /gemma-3-12b/i.test(file.name));
-            const ltxConnectors = list.find(file => file.category === 'text_encoders' && /ltx.*embeddings_connectors/i.test(file.name));
-            const ltxVae = list.find(file => file.category === 'vae' && /ltx.*video_vae/i.test(file.name));
-            const ltxAudio = list.find(file => file.category === 'vae' && /ltx.*audio_vae/i.test(file.name));
-            catalog = {
-                wan: {
-                    diffusion: wanDiffusion, t5: wanT5, vae: wanVae,
-                    missing: [!wanDiffusion && 'Wan 2.2', !wanT5 && 'UMT5', !wanVae && 'Wan VAE'].filter(Boolean),
-                    hint: [wanT5?.name, wanVae?.name].filter(Boolean).join(' · ')
-                },
-                ltx: {
-                    diffusion: ltxDiffusion, llm: ltxLlm, connectors: ltxConnectors, vae: ltxVae, audio: ltxAudio,
-                    missing: [!ltxDiffusion && 'LTX 2.3', !ltxLlm && 'Gemma 3 12B', !ltxConnectors && 'LTX connectors', !ltxVae && 'LTX video VAE'].filter(Boolean),
-                    hint: [ltxLlm?.name, ltxVae?.name].filter(Boolean).join(' · ')
-                }
+            const diffusion = list.find(file => file.category === 'diffusion_models' && /wan2\.1.*vace/i.test(file.name) && /1\.3b/i.test(file.name));
+            const t5 = list.find(file => file.category === 'text_encoders' && /umt5/i.test(file.name));
+            const vae = list.find(file => file.category === 'vae' && /wan[_\-]?2\.1.*vae/i.test(file.name));
+            catalog.vace = {
+                diffusion, t5, vae,
+                missing: [!diffusion && 'Wan 2.1 VACE 1.3B', !t5 && 'UMT5', !vae && 'Wan 2.1 VAE'].filter(Boolean),
+                hint: [t5?.name, vae?.name].filter(Boolean).join(' · ')
             };
             applyModel();
         } catch (error) {
@@ -550,6 +543,15 @@
             setError(String(error.message || error));
             $('generate').disabled = true;
         }
+    }
+
+    function readFileAsDataUrl(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error || new Error('file read failed'));
+            reader.readAsDataURL(file);
+        });
     }
 
     function makeBlob(result) {
@@ -629,10 +631,16 @@
     }
 
     async function generate() {
-        const current = catalog[model];
+        const current = catalog.vace;
         if (!current || current.missing.length) return;
         const prompt = $('prompt').value.trim();
         if (!prompt) { setStatus('noPrompt'); $('prompt').focus(); return; }
+        const frames = Number($('frames').value);
+        if ((imageData || videoData) && frames > 9) {
+            setStatus('failed');
+            setError(t('vaceFrameLimit'));
+            return;
+        }
         setError('');
         $('video').hidden = true;
         $('download').hidden = true;
@@ -643,32 +651,31 @@
         setStatus('generating');
         startedAt = Date.now();
         const seed = $('seed').value.trim();
-        const models = {diffusion_model: current.diffusion.id};
-        let recipe = 'wan22-ti2v-5b';
-        let cfgScale = 5;
-        if (model === 'wan') {
-            models.t5xxl = current.t5.id;
-            models.vae = current.vae.id;
-        } else {
-            recipe = 'ltx23-distilled';
-            cfgScale = 1;
-            models.llm = current.llm.id;
-            models.embeddings_connectors = current.connectors.id;
-            models.vae = current.vae.id;
-            if (current.audio) models.audio_vae = current.audio.id;
-        }
         const body = {
             prompt,
             negative_prompt: $('negative').value.trim(),
             width: Number($('width').value),
             height: Number($('height').value),
-            video_frames: Number($('frames').value),
+            video_frames: frames,
             steps: Number($('steps').value),
             fps: Number($('fps').value),
-            cfg_scale: cfgScale,
-            model: {recipe, models}
+            cfg_scale: 5,
+            flow_shift: 16,
+            model: {
+                recipe: 'wan21-vace',
+                models: {
+                    diffusion_model: current.diffusion.id,
+                    t5xxl: current.t5.id,
+                    vae: current.vae.id
+                }
+            }
         };
         if (seed) body.seed = Number(seed);
+        if (imageData) body.init_image = imageData;
+        if (videoData) {
+            body.control_video = videoData;
+            body.vace_strength = 1.0;
+        }
         try {
             const response = await fetch('sdcpp/v1/vid_gen', {
                 method: 'POST',
@@ -700,21 +707,24 @@
     }
 
     document.querySelectorAll('.preset').forEach(button => {
-        button.addEventListener('click', () => applyPreset(button.dataset.preset));
+        button.addEventListener('click', () => applyAspect(button.dataset.aspect));
     });
-    ['steps', 'frames', 'width', 'height', 'fps', 'seed'].forEach(id => {
-        $(id).addEventListener('input', markCustom);
+    $('imageFile').addEventListener('change', async event => {
+        const file = event.target.files?.[0];
+        imageData = file ? await readFileAsDataUrl(file) : null;
+        $('imageName').textContent = file ? file.name : t('uploadImageHint');
+    });
+    $('videoFile').addEventListener('change', async event => {
+        const file = event.target.files?.[0];
+        videoData = file ? await readFileAsDataUrl(file) : null;
+        $('videoName').textContent = file ? file.name : t('uploadVideoHint');
     });
     $('generate').addEventListener('click', generate);
     $('cancel').addEventListener('click', cancel);
     $('language').addEventListener('change', event => applyLocale(event.target.value));
-    $('modelSelect').addEventListener('change', event => {
-        model = event.target.value === 'ltx' ? 'ltx' : 'wan';
-        applyModel();
-    });
 
     applyLocale(locale);
-    applyPreset('fast');
+    applyAspect('16:9');
     if (!$('prompt').value.trim()) $('prompt').value = t('promptPlaceholder');
     loadCatalog();
 })();

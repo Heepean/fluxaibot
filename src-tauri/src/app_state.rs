@@ -1239,6 +1239,13 @@ impl AppState {
                 OsString::from("--listen-port"),
                 OsString::from(MEDIA_SERVER_PORT.to_string()),
                 OsString::from("--offload-to-cpu"),
+                OsString::from("--backend"),
+                OsString::from("te=cpu"),
+                OsString::from("--vae-tiling"),
+                OsString::from("--vae-tile-size"),
+                OsString::from("64"),
+                OsString::from("--max-vram"),
+                OsString::from("8"),
                 OsString::from("--serve-html-path"),
                 OsString::from(studio_text),
             ];

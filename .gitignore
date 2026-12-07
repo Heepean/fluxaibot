@@ -60,3 +60,8 @@ Thumbs.db
 /.sidecar-*
 /.ltx-dl-*
 /.studio-*
+/.vace-*
+/.control-*
+/.sd-build-cli/
+/.ltx-page-*
+/.ship-test.js
