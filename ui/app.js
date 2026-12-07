@@ -853,7 +853,9 @@ const app = {
         buttons.forEach(button => { button.disabled = true; });
         this.showMessage('Запускаем Diffusion Studio…', 'info');
         try {
-            const url = await TauriAPI.invoke('open_media_studio');
+            const url = await TauriAPI.invoke('open_media_studio', {
+                locale: window.FluxAiBotI18n.getLocale()
+            });
             await this.loadMediaStatus();
             this.showMessage('Video Studio открыт. Выберите модель, text encoder и VAE в окне Studio.', 'success');
             this.addLog(`Diffusion Studio запущен: ${url}`);
@@ -1548,7 +1550,7 @@ const app = {
             const shardMissing = Number(model.shard_missing || 0);
             const incompleteShard = shardTotal > 1 && shardMissing > 0;
             const nonFirstShard = shardTotal > 1 && shardIndex > 1;
-            const blocked = projector || diffusion || incompleteShard || nonFirstShard;
+            const blocked = projector || incompleteShard || nonFirstShard;
             const card = document.createElement('article');
             card.className = `model-card${active ? ' is-active' : ''}${projector ? ' is-projector' : ''}${diffusion ? ' is-diffusion' : ''}`;
 
@@ -1574,8 +1576,8 @@ const app = {
                 head.append(badge);
             } else if (diffusion) {
                 const badge = document.createElement('span');
-                badge.className = 'model-badge model-badge-warning';
-                badge.textContent = 'Видео / diffusion';
+                badge.className = 'model-badge';
+                badge.textContent = 'Видео / изображения';
                 head.append(badge);
             } else if (incompleteShard) {
                 const badge = document.createElement('span');
@@ -1603,7 +1605,7 @@ const app = {
             note.textContent = projector
                 ? 'Файл mmproj дополняет мультимодальную модель и не запускается отдельно. Выберите основной GGUF-файл.'
                 : diffusion
-                    ? 'Это diffusion-модель для видео/изображений. llama.cpp её не запускает; нужен ComfyUI/diffusers. FluxAiBot работает с текстовыми и мультимодальными GGUF.'
+                    ? 'Это diffusion-модель для видео/изображений. Откройте «Видео и фото» → «Открыть Video Studio», выберите рецепт и сгенерируйте видео или изображение.'
                     : incompleteShard
                         ? `Набор GGUF неполный: не хватает ${shardMissing} частей. Скачайте все части в одну папку.`
                         : nonFirstShard
@@ -1624,12 +1626,18 @@ const app = {
             const runtimeState = this.status?.runtime_state;
             const switching = runtimeState === 'ready' && !active;
             start.className = `btn btn-small ${active ? 'btn-secondary' : 'btn-primary'}`;
-            start.dataset.action = active ? 'stop-runtime' : switching ? 'switch-model' : 'start-model';
+            start.dataset.action = diffusion
+                ? 'open-media-studio'
+                : active
+                    ? 'stop-runtime'
+                    : switching
+                        ? 'switch-model'
+                        : 'start-model';
             start.dataset.modelId = model.id;
             start.textContent = projector
                 ? 'Не запускается отдельно'
                 : diffusion
-                    ? 'Не поддерживается'
+                    ? 'Открыть Studio'
                     : incompleteShard
                         ? 'Нет частей набора'
                         : nonFirstShard
@@ -1644,7 +1652,7 @@ const app = {
             start.disabled = blocked || ['starting', 'loading', 'stopping'].includes(runtimeState);
             footer.append(format, start);
             card.append(head, path);
-            if (blocked) card.append(note);
+            if (projector || diffusion || incompleteShard || nonFirstShard) card.append(note);
             card.append(footer);
             grid.append(card);
         });
@@ -1687,7 +1695,7 @@ const app = {
             return;
         }
         if (this.isDiffusionModel(model)) {
-            this.showMessage('Это diffusion-модель для видео/изображений, а не языковая GGUF. llama.cpp её не запускает; для видео нужен ComfyUI/diffusers.');
+            await this.openMediaStudio();
             return;
         }
         if (Number(model.shard_total) > 1 && Number(model.shard_index) > 1) {

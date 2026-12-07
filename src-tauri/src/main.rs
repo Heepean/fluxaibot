@@ -118,8 +118,18 @@ async fn get_media_status(
 async fn open_media_studio(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<local_ai_hub_lib::app_state::AppState>>,
+    locale: Option<String>,
 ) -> Result<String, String> {
-    let url = state.ensure_media_server().await?;
+    let base_url = state.ensure_media_server().await?;
+    let locale = locale
+        .filter(|value| {
+            matches!(
+                value.as_str(),
+                "en" | "ru" | "uk" | "es" | "zh" | "de" | "fr" | "pt" | "ja" | "ar"
+            )
+        })
+        .unwrap_or_else(|| "en".to_string());
+    let url = format!("{base_url}/?lang={locale}");
     if let Some(window) = app.get_webview_window("media") {
         window.show().map_err(|error| error.to_string())?;
         window.set_focus().map_err(|error| error.to_string())?;

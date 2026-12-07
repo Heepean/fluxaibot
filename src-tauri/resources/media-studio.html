@@ -1,0 +1,675 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FluxAiBot Video Studio</title>
+<style>
+    :root {
+        color-scheme: dark;
+        --bg: #090b10;
+        --panel: rgba(21, 25, 34, 0.92);
+        --panel-2: rgba(28, 33, 45, 0.86);
+        --border: rgba(255, 255, 255, 0.09);
+        --text: #eef2fb;
+        --muted: #9aa6bc;
+        --accent: #4f8cff;
+        --accent-2: #7c5cff;
+        --ok: #35d39a;
+        --warn: #f4c76b;
+        --error: #ff7b88;
+    }
+    * { box-sizing: border-box; }
+    html, body { min-height: 100%; }
+    body {
+        margin: 0;
+        background:
+            radial-gradient(900px 500px at 12% -10%, rgba(79, 140, 255, 0.20), transparent 60%),
+            radial-gradient(800px 480px at 90% 0%, rgba(124, 92, 255, 0.16), transparent 60%),
+            var(--bg);
+        color: var(--text);
+        font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+        font-size: 14px;
+    }
+    header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        padding: 18px 28px;
+        border-bottom: 1px solid var(--border);
+        background: rgba(9, 11, 16, 0.72);
+        backdrop-filter: blur(18px);
+        position: sticky;
+        top: 0;
+        z-index: 10;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .logo {
+        width: 38px; height: 38px; border-radius: 11px;
+        display: grid; place-items: center;
+        background: linear-gradient(145deg, #4f8cff, #7c5cff 62%, #b45cff);
+        font-weight: 800; font-size: 21px; color: #fff;
+        box-shadow: 0 8px 24px rgba(79, 140, 255, 0.30);
+    }
+    .brand h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: 0.1px; }
+    .brand p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .lang { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+    select {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: var(--panel-2);
+        color: var(--text);
+        border-radius: 9px;
+        padding: 8px 32px 8px 10px;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+        background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+        background-size: 5px 5px, 5px 5px;
+        background-repeat: no-repeat;
+    }
+    main { max-width: 1180px; margin: 0 auto; padding: 26px 28px 48px; }
+    .hero { margin-bottom: 20px; }
+    .eyebrow { margin: 0 0 8px; color: #8fb4ff; font-size: 10.5px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; }
+    .hero h2 { margin: 0; font-size: clamp(24px, 3.6vw, 36px); line-height: 1.1; font-weight: 650; letter-spacing: -0.5px; }
+    .hero p { max-width: 760px; margin: 10px 0 0; color: var(--muted); line-height: 1.6; font-size: 13px; }
+    .studio { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr); gap: 18px; align-items: start; }
+    .card {
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        background: linear-gradient(180deg, var(--panel), rgba(15, 18, 26, 0.92));
+        box-shadow: 0 16px 50px rgba(0, 0, 0, 0.24);
+    }
+    .controls { padding: 20px; }
+    .model-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .model-badge {
+        display: inline-flex; align-items: center; gap: 7px;
+        border: 1px solid rgba(79, 140, 255, 0.32);
+        background: rgba(79, 140, 255, 0.10);
+        color: #bcd2ff;
+        border-radius: 999px;
+        padding: 6px 10px;
+        font-size: 11.5px;
+        font-weight: 600;
+    }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(53, 211, 154, 0.12); }
+    .model-badge[data-state="missing"] { border-color: rgba(255, 123, 136, 0.35); background: rgba(255, 123, 136, 0.10); color: #ffc0c6; }
+    .model-badge[data-state="missing"] .dot { background: var(--error); box-shadow: 0 0 0 3px rgba(255, 123, 136, 0.12); }
+    textarea, input {
+        width: 100%;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: rgba(8, 10, 15, 0.70);
+        color: var(--text);
+        font: inherit;
+        padding: 10px 11px;
+        outline: none;
+        transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    textarea:focus, input:focus { border-color: rgba(79, 140, 255, 0.70); box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.14); }
+    #prompt { min-height: 104px; resize: vertical; line-height: 1.5; font-size: 14px; }
+    #negative { min-height: 60px; resize: vertical; font-size: 12px; }
+    .preset-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+    .preset {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.025);
+        color: var(--muted);
+        padding: 10px 9px;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        text-align: left;
+        transition: 0.15s ease;
+    }
+    .preset strong { display: block; color: var(--text); font-size: 12.5px; font-weight: 600; margin-bottom: 3px; }
+    .preset span { font-size: 10.5px; }
+    .preset:hover { border-color: rgba(79, 140, 255, 0.40); }
+    .preset.active { border-color: rgba(79, 140, 255, 0.72); background: rgba(79, 140, 255, 0.12); color: #d5e3ff; }
+    details { border-top: 1px solid var(--border); margin-top: 2px; padding-top: 12px; }
+    summary { cursor: pointer; color: var(--muted); font-size: 12px; list-style: none; user-select: none; display: flex; align-items: center; gap: 6px; }
+    summary::-webkit-details-marker { display: none; }
+    summary::before { content: "›"; color: #8fb4ff; font-size: 16px; line-height: 1; transition: transform 0.15s; }
+    details[open] summary::before { transform: rotate(90deg); }
+    .advanced-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+    .advanced-grid label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 11px; }
+    .advanced-grid label.wide { grid-column: 1 / -1; }
+    .actions { display: flex; align-items: center; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+    button.primary, button.secondary {
+        border-radius: 10px;
+        border: 1px solid transparent;
+        padding: 10px 18px;
+        font: inherit;
+        font-weight: 600;
+        font-size: 13px;
+        cursor: pointer;
+        transition: 0.15s ease;
+    }
+    button.primary { color: #fff; background: linear-gradient(135deg, var(--accent), #6a72ff); box-shadow: 0 8px 22px rgba(79, 140, 255, 0.28); }
+    button.primary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    button.primary:disabled { opacity: 0.45; cursor: default; transform: none; box-shadow: none; }
+    button.secondary { color: var(--text); background: rgba(255, 255, 255, 0.05); border-color: var(--border); }
+    button.secondary:hover { background: rgba(255, 255, 255, 0.09); }
+    #status { color: var(--muted); font-size: 12px; min-height: 17px; }
+    .progress { height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.06); margin-top: 14px; overflow: hidden; }
+    .progress > div { height: 100%; width: 0%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.3s ease; }
+    .result { overflow: hidden; min-height: 360px; display: flex; flex-direction: column; }
+    .result-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+    .result-head strong { font-size: 12.5px; font-weight: 600; }
+    .result-body { flex: 1; display: grid; place-items: center; padding: 16px; min-height: 300px; background: #05070b; }
+    .result-body video { width: 100%; max-height: 480px; border-radius: 10px; background: #000; }
+    .placeholder { max-width: 260px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.6; }
+    .placeholder .big { display: grid; place-items: center; width: 52px; height: 52px; margin: 0 auto 12px; border-radius: 14px; background: rgba(79, 140, 255, 0.10); color: #8fb4ff; font-size: 24px; }
+    .download { display: inline-flex; align-items: center; gap: 7px; color: #bcd2ff; font-size: 12px; text-decoration: none; border: 1px solid rgba(79, 140, 255, 0.32); border-radius: 8px; padding: 7px 10px; }
+    .download:hover { background: rgba(79, 140, 255, 0.10); }
+    .error { margin: 0 16px 16px; border: 1px solid rgba(255, 123, 136, 0.30); background: rgba(255, 123, 136, 0.08); color: #ffc0c6; border-radius: 9px; padding: 11px 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+    .hint { margin: 14px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+    @media (max-width: 900px) {
+        main { padding: 20px 16px 36px; }
+        header { padding: 14px 16px; }
+        .studio { grid-template-columns: 1fr; }
+        .result { min-height: 260px; }
+    }
+    @media (max-width: 560px) {
+        .brand p, .lang span { display: none; }
+        .preset-group { grid-template-columns: 1fr; }
+        .advanced-grid { grid-template-columns: 1fr; }
+        .model-row { align-items: flex-start; flex-direction: column; }
+    }
+</style>
+</head>
+<body>
+<header>
+    <div class="brand">
+        <div class="logo">F</div>
+        <div>
+            <h1 data-i18n="title">FluxAiBot Video Studio</h1>
+            <p data-i18n="subtitle">Local Wan 2.2 video generation</p>
+        </div>
+    </div>
+    <label class="lang">
+        <span data-i18n="language">Language</span>
+        <select id="language" aria-label="Language">
+            <option value="en">English</option>
+            <option value="ru">Русский</option>
+            <option value="uk">Українська</option>
+            <option value="es">Español</option>
+            <option value="zh">中文</option>
+            <option value="de">Deutsch</option>
+            <option value="fr">Français</option>
+            <option value="pt">Português</option>
+            <option value="ja">日本語</option>
+            <option value="ar">العربية</option>
+        </select>
+    </label>
+</header>
+<main>
+    <div class="hero">
+        <p class="eyebrow" data-i18n="eyebrow">WAN 2.2 · LOCAL DIFFUSION</p>
+        <h2 data-i18n="heading">Describe the video once. The rest is automatic.</h2>
+        <p data-i18n="intro">Type a prompt, choose a speed preset and generate. The local Wan model, text encoder and VAE are selected automatically.</p>
+    </div>
+    <div class="studio">
+        <section class="card controls">
+            <div class="model-row">
+                <span class="model-badge" id="modelBadge" data-state="loading"><span class="dot"></span><span id="modelName">Wan 2.2 TI2V 5B</span></span>
+                <span class="hint" id="modelHint" style="margin:0"></span>
+            </div>
+            <textarea id="prompt" data-i18n-placeholder="promptPlaceholder" placeholder="A cinematic shot of a red fox walking through snowy woods, soft morning light, slow camera movement"></textarea>
+            <div class="preset-group" id="presets">
+                <button class="preset active" type="button" data-preset="fast">
+                    <strong data-i18n="fast">Fast</strong><span data-i18n="fastHint">Quick preview</span>
+                </button>
+                <button class="preset" type="button" data-preset="balanced">
+                    <strong data-i18n="balanced">Balanced</strong><span data-i18n="balancedHint">Good quality</span>
+                </button>
+                <button class="preset" type="button" data-preset="quality">
+                    <strong data-i18n="quality">Quality</strong><span data-i18n="qualityHint">Slow, best detail</span>
+                </button>
+            </div>
+            <details>
+                <summary data-i18n="advanced">Advanced settings</summary>
+                <div class="advanced-grid">
+                    <label class="wide"><span data-i18n="negative">Negative prompt</span><textarea id="negative" placeholder="blurry, worst quality, low quality, static"></textarea></label>
+                    <label><span data-i18n="steps">Steps</span><input id="steps" type="number" min="1" max="60" value="4"></label>
+                    <label><span data-i18n="frames">Frames</span><input id="frames" type="number" min="1" max="257" value="9"></label>
+                    <label><span data-i18n="width">Width</span><input id="width" type="number" min="64" max="1920" step="32" value="480"></label>
+                    <label><span data-i18n="height">Height</span><input id="height" type="number" min="64" max="1080" step="32" value="320"></label>
+                    <label><span data-i18n="fps">FPS</span><input id="fps" type="number" min="1" max="30" value="8"></label>
+                    <label><span data-i18n="seed">Seed (empty = random)</span><input id="seed" type="number" min="0" placeholder="Random"></label>
+                </div>
+            </details>
+            <div class="actions">
+                <button class="primary" type="button" id="generate" data-i18n="generate">Generate video</button>
+                <button class="secondary" type="button" id="cancel" data-i18n="cancel" hidden>Cancel</button>
+                <span id="status" data-i18n="ready">Ready</span>
+            </div>
+            <div class="progress"><div id="bar"></div></div>
+            <p class="hint" data-i18n="hint">The first run loads the model; later runs reuse it. Keep this window open while generating.</p>
+        </section>
+        <section class="card result">
+            <div class="result-head">
+                <strong data-i18n="result">Result</strong>
+                <a class="download" id="download" href="#" download hidden data-i18n="download">Download</a>
+            </div>
+            <div class="result-body">
+                <div class="placeholder" id="placeholder">
+                    <div class="big">▶</div>
+                    <span data-i18n="empty">Your video will appear here.</span>
+                </div>
+                <video id="video" controls loop playsinline hidden></video>
+            </div>
+            <div class="error" id="error" hidden></div>
+        </section>
+    </div>
+</main>
+<script>
+(() => {
+    const STRINGS = {
+        en: {
+            title: "FluxAiBot Video Studio", subtitle: "Local Wan 2.2 video generation", language: "Language",
+            eyebrow: "WAN 2.2 · LOCAL DIFFUSION", heading: "Describe the video once. The rest is automatic.",
+            intro: "Type a prompt, choose a speed preset and generate. The local Wan model, text encoder and VAE are selected automatically.",
+            promptPlaceholder: "A cinematic shot of a red fox walking through snowy woods, soft morning light, slow camera movement",
+            fast: "Fast", fastHint: "Quick preview", balanced: "Balanced", balancedHint: "Good quality", quality: "Quality", qualityHint: "Slow, best detail",
+            advanced: "Advanced settings", negative: "Negative prompt", steps: "Steps", frames: "Frames", width: "Width", height: "Height", fps: "FPS", seed: "Seed (empty = random)",
+            generate: "Generate video", cancel: "Cancel", ready: "Ready", result: "Result", download: "Download", empty: "Your video will appear here.",
+            hint: "The first run loads the model; later runs reuse it. Keep this window open while generating.",
+            loading: "Checking local models…", missing: "Wan 2.2 components not found. Open “Video & photo” and make sure the model, UMT5 and Wan VAE are in the model folder.",
+            noPrompt: "Write a prompt first.", generating: "Generating", completed: "Video is ready.", failed: "Generation failed.", cancelled: "Cancelled.",
+            stage: "Stage", elapsed: "Elapsed", custom: "Custom", selected: "Selected", canceling: "Cancelling…",
+            error: "Error", missingFiles: "Missing files: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Loading model…"
+        },
+        ru: {
+            title: "FluxAiBot Video Studio", subtitle: "Локальная генерация видео Wan 2.2", language: "Язык",
+            eyebrow: "WAN 2.2 · ЛОКАЛЬНАЯ DIFFUSION", heading: "Опишите видео один раз. Остальное — автоматически.",
+            intro: "Введите промпт, выберите пресет скорости и нажмите «Сгенерировать». Модель Wan, text encoder и VAE выберутся сами.",
+            promptPlaceholder: "Кинематографичный кадр: рыжий лис идёт по заснеженному лесу, мягкий утренний свет, медленное движение камеры",
+            fast: "Быстро", fastHint: "Быстрый превью", balanced: "Баланс", balancedHint: "Хорошее качество", quality: "Качество", qualityHint: "Долго, максимум деталей",
+            advanced: "Дополнительные настройки", negative: "Негативный промпт", steps: "Шаги", frames: "Кадры", width: "Ширина", height: "Высота", fps: "FPS", seed: "Seed (пусто = случайно)",
+            generate: "Сгенерировать видео", cancel: "Отмена", ready: "Готово", result: "Результат", download: "Скачать", empty: "Здесь появится ваше видео.",
+            hint: "Первый запуск загружает модель, следующие используют её повторно. Не закрывайте окно во время генерации.",
+            loading: "Проверяем локальные модели…", missing: "Компоненты Wan 2.2 не найдены. Откройте «Видео и фото» и убедитесь, что модель, UMT5 и Wan VAE лежат в папке моделей.",
+            noPrompt: "Сначала напишите промпт.", generating: "Генерация", completed: "Видео готово.", failed: "Ошибка генерации.", cancelled: "Отменено.",
+            stage: "Этап", elapsed: "Прошло", custom: "Свои настройки", selected: "Выбрано", canceling: "Отменяем…",
+            error: "Ошибка", missingFiles: "Не хватает файлов: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Загружаем модель…"
+        },
+        uk: {
+            title: "FluxAiBot Video Studio", subtitle: "Локальна генерація відео Wan 2.2", language: "Мова",
+            eyebrow: "WAN 2.2 · ЛОКАЛЬНА DIFFUSION", heading: "Опишіть відео один раз. Решта — автоматично.",
+            intro: "Введіть промпт, виберіть пресет швидкості й натисніть «Згенерувати». Модель Wan, text encoder і VAE виберуться самі.",
+            promptPlaceholder: "Кінематографічний кадр: рудий лис іде засніженим лісом, м’яке ранкове світло, повільний рух камери",
+            fast: "Швидко", fastHint: "Швидкий перегляд", balanced: "Баланс", balancedHint: "Хороша якість", quality: "Якість", qualityHint: "Довго, максимум деталей",
+            advanced: "Додаткові налаштування", negative: "Негативний промпт", steps: "Кроки", frames: "Кадри", width: "Ширина", height: "Висота", fps: "FPS", seed: "Seed (порожньо = випадково)",
+            generate: "Згенерувати відео", cancel: "Скасувати", ready: "Готово", result: "Результат", download: "Завантажити", empty: "Тут з’явиться ваше відео.",
+            hint: "Перший запуск завантажує модель, наступні використовують її повторно. Не закривайте вікно під час генерації.",
+            loading: "Перевіряємо локальні моделі…", missing: "Компоненти Wan 2.2 не знайдені. Відкрийте «Відео і фото» та переконайтеся, що модель, UMT5 і Wan VAE є в папці моделей.",
+            noPrompt: "Спочатку напишіть промпт.", generating: "Генерація", completed: "Відео готове.", failed: "Помилка генерації.", cancelled: "Скасовано.",
+            stage: "Етап", elapsed: "Минуло", custom: "Свої налаштування", selected: "Вибрано", canceling: "Скасовуємо…",
+            error: "Помилка", missingFiles: "Бракує файлів: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Завантажуємо модель…"
+        },
+        es: {
+            title: "FluxAiBot Video Studio", subtitle: "Generación local de vídeo Wan 2.2", language: "Idioma",
+            eyebrow: "WAN 2.2 · DIFFUSION LOCAL", heading: "Describe el vídeo una vez. El resto es automático.",
+            intro: "Escribe un prompt, elige un preajuste de velocidad y genera. El modelo Wan, el text encoder y el VAE se seleccionan solos.",
+            promptPlaceholder: "Plano cinematográfico de un zorro rojo caminando por un bosque nevado, luz suave de la mañana, cámara lenta",
+            fast: "Rápido", fastHint: "Vista previa rápida", balanced: "Equilibrado", balancedHint: "Buena calidad", quality: "Calidad", qualityHint: "Lento, máximo detalle",
+            advanced: "Ajustes avanzados", negative: "Prompt negativo", steps: "Pasos", frames: "Fotogramas", width: "Ancho", height: "Alto", fps: "FPS", seed: "Seed (vacío = aleatorio)",
+            generate: "Generar vídeo", cancel: "Cancelar", ready: "Listo", result: "Resultado", download: "Descargar", empty: "Tu vídeo aparecerá aquí.",
+            hint: "La primera ejecución carga el modelo; las siguientes lo reutilizan. Mantén esta ventana abierta mientras genera.",
+            loading: "Comprobando modelos locales…", missing: "No se encontraron los componentes de Wan 2.2. Abre «Vídeo y foto» y comprueba que el modelo, UMT5 y el VAE de Wan estén en la carpeta.",
+            noPrompt: "Escribe un prompt primero.", generating: "Generando", completed: "El vídeo está listo.", failed: "Error de generación.", cancelled: "Cancelado.",
+            stage: "Etapa", elapsed: "Transcurrido", custom: "Personalizado", selected: "Seleccionado", canceling: "Cancelando…",
+            error: "Error", missingFiles: "Faltan archivos: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Cargando modelo…"
+        },
+        zh: {
+            title: "FluxAiBot Video Studio", subtitle: "本地 Wan 2.2 视频生成", language: "语言",
+            eyebrow: "WAN 2.2 · 本地 DIFFUSION", heading: "只需描述一次，其余自动完成。",
+            intro: "输入提示词，选择速度预设并生成。本地 Wan 模型、文本编码器和 VAE 会自动选择。",
+            promptPlaceholder: "电影感镜头：红狐穿过雪林，柔和的晨光，缓慢的镜头运动",
+            fast: "快速", fastHint: "快速预览", balanced: "均衡", balancedHint: "良好画质", quality: "高质量", qualityHint: "较慢，细节最佳",
+            advanced: "高级设置", negative: "负面提示词", steps: "步数", frames: "帧数", width: "宽度", height: "高度", fps: "FPS", seed: "Seed（留空随机）",
+            generate: "生成视频", cancel: "取消", ready: "就绪", result: "结果", download: "下载", empty: "视频将显示在这里。",
+            hint: "首次运行会加载模型，之后会复用。生成时请保持窗口打开。",
+            loading: "正在检查本地模型…", missing: "未找到 Wan 2.2 组件。请打开“视频和照片”，确认模型、UMT5 和 Wan VAE 位于模型文件夹。",
+            noPrompt: "请先输入提示词。", generating: "生成中", completed: "视频已就绪。", failed: "生成失败。", cancelled: "已取消。",
+            stage: "阶段", elapsed: "已用时间", custom: "自定义", selected: "已选择", canceling: "正在取消…",
+            error: "错误", missingFiles: "缺少文件：{files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "正在加载模型…"
+        },
+        de: {
+            title: "FluxAiBot Video Studio", subtitle: "Lokale Wan-2.2-Videogenerierung", language: "Sprache",
+            eyebrow: "WAN 2.2 · LOKALE DIFFUSION", heading: "Beschreibe das Video einmal. Der Rest ist automatisch.",
+            intro: "Prompt eingeben, Geschwindigkeitsprofil wählen und generieren. Wan-Modell, Textencoder und VAE werden automatisch gewählt.",
+            promptPlaceholder: "Kinoreife Aufnahme eines Rotfuchses im verschneiten Wald, weiches Morgenlicht, langsame Kamerafahrt",
+            fast: "Schnell", fastHint: "Schnelle Vorschau", balanced: "Ausgewogen", balancedHint: "Gute Qualität", quality: "Qualität", qualityHint: "Langsam, bestes Detail",
+            advanced: "Erweiterte Einstellungen", negative: "Negativ-Prompt", steps: "Schritte", frames: "Frames", width: "Breite", height: "Höhe", fps: "FPS", seed: "Seed (leer = zufällig)",
+            generate: "Video generieren", cancel: "Abbrechen", ready: "Bereit", result: "Ergebnis", download: "Herunterladen", empty: "Dein Video erscheint hier.",
+            hint: "Der erste Lauf lädt das Modell; spätere Läufe verwenden es erneut. Fenster während der Generierung offen lassen.",
+            loading: "Lokale Modelle werden geprüft…", missing: "Wan-2.2-Komponenten fehlen. Öffne „Video & Foto“ und prüfe, ob Modell, UMT5 und Wan-VAE im Modellordner liegen.",
+            noPrompt: "Bitte zuerst einen Prompt schreiben.", generating: "Generierung", completed: "Video ist fertig.", failed: "Generierung fehlgeschlagen.", cancelled: "Abgebrochen.",
+            stage: "Phase", elapsed: "Vergangen", custom: "Benutzerdefiniert", selected: "Ausgewählt", canceling: "Wird abgebrochen…",
+            error: "Fehler", missingFiles: "Fehlende Dateien: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Modell wird geladen…"
+        },
+        fr: {
+            title: "FluxAiBot Video Studio", subtitle: "Génération vidéo locale Wan 2.2", language: "Langue",
+            eyebrow: "WAN 2.2 · DIFFUSION LOCALE", heading: "Décrivez la vidéo une fois. Le reste est automatique.",
+            intro: "Saisissez un prompt, choisissez un préréglage de vitesse et générez. Le modèle Wan, le text encoder et le VAE sont sélectionnés automatiquement.",
+            promptPlaceholder: "Plan cinématographique d’un renard roux dans une forêt enneigée, lumière douce du matin, mouvement lent de caméra",
+            fast: "Rapide", fastHint: "Aperçu rapide", balanced: "Équilibré", balancedHint: "Bonne qualité", quality: "Qualité", qualityHint: "Lent, meilleur détail",
+            advanced: "Paramètres avancés", negative: "Prompt négatif", steps: "Étapes", frames: "Images", width: "Largeur", height: "Hauteur", fps: "FPS", seed: "Seed (vide = aléatoire)",
+            generate: "Générer la vidéo", cancel: "Annuler", ready: "Prêt", result: "Résultat", download: "Télécharger", empty: "Votre vidéo apparaîtra ici.",
+            hint: "Le premier lancement charge le modèle ; les suivants le réutilisent. Gardez cette fenêtre ouverte pendant la génération.",
+            loading: "Vérification des modèles locaux…", missing: "Composants Wan 2.2 introuvables. Ouvrez « Vidéo et photo » et vérifiez que le modèle, UMT5 et le VAE Wan sont dans le dossier.",
+            noPrompt: "Écrivez d’abord un prompt.", generating: "Génération", completed: "La vidéo est prête.", failed: "Échec de la génération.", cancelled: "Annulé.",
+            stage: "Étape", elapsed: "Écoulé", custom: "Personnalisé", selected: "Sélectionné", canceling: "Annulation…",
+            error: "Erreur", missingFiles: "Fichiers manquants : {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Chargement du modèle…"
+        },
+        pt: {
+            title: "FluxAiBot Video Studio", subtitle: "Geração local de vídeo Wan 2.2", language: "Idioma",
+            eyebrow: "WAN 2.2 · DIFFUSION LOCAL", heading: "Descreva o vídeo uma vez. O resto é automático.",
+            intro: "Digite um prompt, escolha um preset de velocidade e gere. O modelo Wan, o text encoder e o VAE são selecionados automaticamente.",
+            promptPlaceholder: "Plano cinematográfico de uma raposa vermelha numa floresta nevada, luz suave da manhã, movimento lento de câmera",
+            fast: "Rápido", fastHint: "Prévia rápida", balanced: "Equilibrado", balancedHint: "Boa qualidade", quality: "Qualidade", qualityHint: "Lento, melhor detalhe",
+            advanced: "Configurações avançadas", negative: "Prompt negativo", steps: "Passos", frames: "Quadros", width: "Largura", height: "Altura", fps: "FPS", seed: "Seed (vazio = aleatório)",
+            generate: "Gerar vídeo", cancel: "Cancelar", ready: "Pronto", result: "Resultado", download: "Baixar", empty: "Seu vídeo aparecerá aqui.",
+            hint: "A primeira execução carrega o modelo; as seguintes o reutilizam. Mantenha esta janela aberta durante a geração.",
+            loading: "Verificando modelos locais…", missing: "Componentes do Wan 2.2 não encontrados. Abra «Vídeo e foto» e confirme que o modelo, UMT5 e o VAE Wan estão na pasta.",
+            noPrompt: "Escreva um prompt primeiro.", generating: "Gerando", completed: "O vídeo está pronto.", failed: "Falha na geração.", cancelled: "Cancelado.",
+            stage: "Etapa", elapsed: "Decorrido", custom: "Personalizado", selected: "Selecionado", canceling: "Cancelando…",
+            error: "Erro", missingFiles: "Arquivos ausentes: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "Carregando modelo…"
+        },
+        ja: {
+            title: "FluxAiBot Video Studio", subtitle: "ローカル Wan 2.2 動画生成", language: "言語",
+            eyebrow: "WAN 2.2 · ローカル DIFFUSION", heading: "動画を一度説明するだけ。あとは自動です。",
+            intro: "プロンプトを入力し、速度プリセットを選んで生成します。Wan モデル、テキストエンコーダー、VAE は自動で選択されます。",
+            promptPlaceholder: "雪の森を歩く赤ギツネの映画的なショット、柔らかな朝の光、ゆっくりしたカメラ移動",
+            fast: "高速", fastHint: "クイックプレビュー", balanced: "バランス", balancedHint: "良好な品質", quality: "高品質", qualityHint: "低速、最高のディテール",
+            advanced: "詳細設定", negative: "ネガティブプロンプト", steps: "ステップ", frames: "フレーム", width: "幅", height: "高さ", fps: "FPS", seed: "Seed（空欄 = ランダム）",
+            generate: "動画を生成", cancel: "キャンセル", ready: "準備完了", result: "結果", download: "ダウンロード", empty: "ここに動画が表示されます。",
+            hint: "初回はモデルを読み込み、以降は再利用します。生成中はこのウィンドウを開いたままにしてください。",
+            loading: "ローカルモデルを確認中…", missing: "Wan 2.2 のコンポーネントが見つかりません。「動画と写真」を開き、モデル、UMT5、Wan VAE がモデルフォルダーにあるか確認してください。",
+            noPrompt: "先にプロンプトを入力してください。", generating: "生成中", completed: "動画の準備ができました。", failed: "生成に失敗しました。", cancelled: "キャンセルしました。",
+            stage: "ステージ", elapsed: "経過", custom: "カスタム", selected: "選択済み", canceling: "キャンセル中…",
+            error: "エラー", missingFiles: "不足ファイル: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "モデルを読み込み中…"
+        },
+        ar: {
+            title: "FluxAiBot Video Studio", subtitle: "توليد فيديو Wan 2.2 محليًا", language: "اللغة",
+            eyebrow: "WAN 2.2 · DIFFUSION محلي", heading: "صِف الفيديو مرة واحدة، والباقي تلقائي.",
+            intro: "اكتب الوصف، اختر إعداد السرعة، ثم ولّد. يتم اختيار نموذج Wan ومشفّر النص وVAE تلقائيًا.",
+            promptPlaceholder: "لقطة سينمائية لثعلب أحمر يسير في غابة ثلجية، ضوء صباحي ناعم، حركة كاميرا بطيئة",
+            fast: "سريع", fastHint: "معاينة سريعة", balanced: "متوازن", balancedHint: "جودة جيدة", quality: "جودة", qualityHint: "أبطأ، أفضل تفاصيل",
+            advanced: "إعدادات متقدمة", negative: "الوصف السلبي", steps: "الخطوات", frames: "الإطارات", width: "العرض", height: "الارتفاع", fps: "FPS", seed: "Seed (فارغ = عشوائي)",
+            generate: "توليد الفيديو", cancel: "إلغاء", ready: "جاهز", result: "النتيجة", download: "تنزيل", empty: "سيظهر الفيديو هنا.",
+            hint: "التشغيل الأول يحمّل النموذج، والتشغيلات التالية تعيد استخدامه. أبقِ النافذة مفتوحة أثناء التوليد.",
+            loading: "جارٍ فحص النماذج المحلية…", missing: "لم يتم العثور على مكونات Wan 2.2. افتح «الفيديو والصور» وتأكد من وجود النموذج وUMT5 وWan VAE في مجلد النماذج.",
+            noPrompt: "اكتب وصفًا أولًا.", generating: "جارٍ التوليد", completed: "الفيديو جاهز.", failed: "فشل التوليد.", cancelled: "تم الإلغاء.",
+            stage: "المرحلة", elapsed: "المنقضي", custom: "مخصص", selected: "محدد", canceling: "جارٍ الإلغاء…",
+            error: "خطأ", missingFiles: "ملفات مفقودة: {files}", modelMissing: "Wan 2.2 TI2V 5B", loadingModel: "جارٍ تحميل النموذج…"
+        }
+    };
+
+    const PRESETS = {
+        fast: { width: 480, height: 320, frames: 9, fps: 8, steps: 4 },
+        balanced: { width: 832, height: 480, frames: 33, fps: 16, steps: 8 },
+        quality: { width: 1280, height: 704, frames: 121, fps: 24, steps: 20 }
+    };
+
+    const $ = id => document.getElementById(id);
+    const params = new URLSearchParams(location.search);
+    const supported = Object.keys(STRINGS);
+    let locale = supported.includes(params.get('lang')) ? params.get('lang') : (localStorage.getItem('fluxai-media-locale') || 'en');
+    if (!supported.includes(locale)) locale = 'en';
+    let jobId = null;
+    let pollTimer = null;
+    let startedAt = 0;
+    let preset = 'fast';
+    let files = {};
+
+    function t(key, vars = {}) {
+        let value = (STRINGS[locale] && STRINGS[locale][key]) || STRINGS.en[key] || key;
+        for (const [name, replacement] of Object.entries(vars)) value = value.replaceAll(`{${name}}`, replacement);
+        return value;
+    }
+
+    function applyLocale(next) {
+        locale = supported.includes(next) ? next : 'en';
+        localStorage.setItem('fluxai-media-locale', locale);
+        document.documentElement.lang = locale;
+        document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr';
+        document.querySelectorAll('[data-i18n]').forEach(node => { node.textContent = t(node.dataset.i18n); });
+        document.querySelectorAll('[data-i18n-placeholder]').forEach(node => { node.placeholder = t(node.dataset.i18nPlaceholder); });
+        $('language').value = locale;
+        if (!jobId) setStatus('ready');
+    }
+
+    function setStatus(key, vars) {
+        const node = $('status');
+        if (key) node.dataset.i18n = key;
+        node.textContent = t(key, vars);
+    }
+
+    function setError(message) {
+        const box = $('error');
+        if (!message) { box.hidden = true; box.textContent = ''; return; }
+        box.hidden = false;
+        box.textContent = message;
+    }
+
+    function setProgress(percent) {
+        $('bar').style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    }
+
+    function applyPreset(name) {
+        preset = name;
+        const value = PRESETS[name];
+        if (!value) return;
+        $('width').value = value.width;
+        $('height').value = value.height;
+        $('frames').value = value.frames;
+        $('fps').value = value.fps;
+        $('steps').value = value.steps;
+        document.querySelectorAll('.preset').forEach(button => button.classList.toggle('active', button.dataset.preset === name));
+    }
+
+    function markCustom() {
+        preset = null;
+        document.querySelectorAll('.preset').forEach(button => button.classList.remove('active'));
+    }
+
+    async function loadCatalog() {
+        setStatus('loading');
+        const badge = $('modelBadge');
+        badge.dataset.state = 'loading';
+        try {
+            const response = await fetch('sdcpp/v1/model-files');
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const data = await response.json();
+            const list = Array.isArray(data.files) ? data.files : [];
+            files.diffusion = list.find(file => file.category === 'diffusion_models' && /wan2\.2/i.test(file.name) && /ti2v|5b/i.test(file.name))
+                || list.find(file => file.category === 'diffusion_models' && /wan2\.2/i.test(file.name));
+            files.t5 = list.find(file => file.category === 'text_encoders' && /umt5/i.test(file.name));
+            files.vae = list.find(file => file.category === 'vae' && /wan.*2\.2.*vae|wan2\.2_vae/i.test(file.name))
+                || list.find(file => file.category === 'vae' && /wan/i.test(file.name));
+            if (!files.diffusion || !files.t5 || !files.vae) {
+                const missing = [!files.diffusion && 'Wan 2.2', !files.t5 && 'UMT5', !files.vae && 'Wan VAE'].filter(Boolean).join(', ');
+                badge.dataset.state = 'missing';
+                $('modelName').textContent = t('modelMissing');
+                $('modelHint').textContent = '';
+                setStatus('missing');
+                setError(t('missingFiles', {files: missing}));
+                $('generate').disabled = true;
+                return;
+            }
+            badge.dataset.state = 'ready';
+            $('modelName').textContent = files.diffusion.name.replace(/\.gguf$/i, '');
+            $('modelHint').textContent = `${files.t5.name} · ${files.vae.name}`;
+            setStatus('ready');
+            setError('');
+            $('generate').disabled = false;
+        } catch (error) {
+            $('modelBadge').dataset.state = 'missing';
+            setStatus('failed');
+            setError(String(error.message || error));
+            $('generate').disabled = true;
+        }
+    }
+
+    function makeBlob(result) {
+        const raw = result?.data || result?.b64_json || result?.video || result?.base64;
+        if (!raw) return null;
+        const clean = String(raw).replace(/\s/g, '');
+        const binary = atob(clean);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        return new Blob([bytes], {type: result?.mime_type || 'video/webm'});
+    }
+
+    function showResult(result) {
+        const blob = makeBlob(result);
+        if (!blob) {
+            setStatus('completed');
+            return;
+        }
+        const url = URL.createObjectURL(blob);
+        const video = $('video');
+        video.src = url;
+        video.hidden = false;
+        $('placeholder').hidden = true;
+        const download = $('download');
+        download.href = url;
+        download.download = `fluxai-wan-${Date.now()}.${result.output_format || 'webm'}`;
+        download.hidden = false;
+        setStatus('completed');
+        setProgress(100);
+    }
+
+    function stopPolling() {
+        if (pollTimer) clearTimeout(pollTimer);
+        pollTimer = null;
+    }
+
+    async function poll() {
+        if (!jobId) return;
+        try {
+            const response = await fetch(`sdcpp/v1/jobs/${encodeURIComponent(jobId)}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const job = await response.json();
+            const progress = job.progress || {};
+            const total = Number(progress.total || 0);
+            const done = Number(progress.completed || 0);
+            if (total > 0) setProgress((done / total) * 100);
+            const elapsed = startedAt ? Math.round((Date.now() - startedAt) / 1000) : 0;
+            const stage = progress.stage ? `${t('stage')}: ${progress.stage}` : t('generating');
+            setStatus(null);
+            $('status').textContent = `${stage} · ${done}/${total || '?'} · ${t('elapsed')} ${elapsed}s`;
+            if (job.status === 'completed') {
+                stopPolling();
+                jobId = null;
+                $('cancel').hidden = true;
+                $('generate').disabled = false;
+                showResult(job.result);
+                return;
+            }
+            if (job.status === 'failed' || job.status === 'cancelled') {
+                stopPolling();
+                jobId = null;
+                $('cancel').hidden = true;
+                $('generate').disabled = false;
+                setStatus(job.status === 'cancelled' ? 'cancelled' : 'failed');
+                setError(job.error?.message || job.error || t('failed'));
+                return;
+            }
+            pollTimer = setTimeout(poll, 1000);
+        } catch (error) {
+            stopPolling();
+            jobId = null;
+            $('cancel').hidden = true;
+            $('generate').disabled = false;
+            setStatus('failed');
+            setError(String(error.message || error));
+        }
+    }
+
+    async function generate() {
+        if (!files.diffusion || !files.t5 || !files.vae) return;
+        const prompt = $('prompt').value.trim();
+        if (!prompt) { setStatus('noPrompt'); $('prompt').focus(); return; }
+        setError('');
+        $('video').hidden = true;
+        $('download').hidden = true;
+        $('placeholder').hidden = false;
+        setProgress(0);
+        $('generate').disabled = true;
+        $('cancel').hidden = false;
+        setStatus('generating');
+        startedAt = Date.now();
+        const seed = $('seed').value.trim();
+        const body = {
+            prompt,
+            negative_prompt: $('negative').value.trim(),
+            width: Number($('width').value),
+            height: Number($('height').value),
+            video_frames: Number($('frames').value),
+            steps: Number($('steps').value),
+            fps: Number($('fps').value),
+            cfg_scale: 5,
+            model: {
+                recipe: 'wan22-ti2v-5b',
+                models: {
+                    diffusion_model: files.diffusion.id,
+                    t5xxl: files.t5.id,
+                    vae: files.vae.id
+                }
+            }
+        };
+        if (seed) body.seed = Number(seed);
+        try {
+            const response = await fetch('sdcpp/v1/vid_gen', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(body)
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error?.message || data.error || `HTTP ${response.status}`);
+            jobId = data.id || data.job_id;
+            if (!jobId) throw new Error('No job id returned');
+            poll();
+        } catch (error) {
+            jobId = null;
+            $('generate').disabled = false;
+            $('cancel').hidden = true;
+            setStatus('failed');
+            setError(String(error.message || error));
+        }
+    }
+
+    async function cancel() {
+        if (!jobId) return;
+        $('cancel').disabled = true;
+        setStatus('canceling');
+        try {
+            await fetch(`sdcpp/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {method: 'POST'});
+        } catch (_) { /* job polling handles the terminal state */ }
+        $('cancel').disabled = false;
+    }
+
+    document.querySelectorAll('.preset').forEach(button => {
+        button.addEventListener('click', () => applyPreset(button.dataset.preset));
+    });
+    ['steps', 'frames', 'width', 'height', 'fps', 'seed'].forEach(id => {
+        $(id).addEventListener('input', markCustom);
+    });
+    $('generate').addEventListener('click', generate);
+    $('cancel').addEventListener('click', cancel);
+    $('language').addEventListener('change', event => applyLocale(event.target.value));
+
+    applyLocale(locale);
+    applyPreset('fast');
+    if (!$('prompt').value.trim()) $('prompt').value = t('promptPlaceholder');
+    loadCatalog();
+})();
+</script>
+</body>
+</html>

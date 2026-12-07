@@ -40,6 +40,7 @@ const EMBEDDED_CPU_RUNTIME_ID: u16 = 101;
 const EMBEDDED_VULKAN_RUNTIME_ID: u16 = 102;
 const EMBEDDED_CUDA_RUNTIME_ID: u16 = 103;
 const EMBEDDED_MEDIA_SERVER_ID: u16 = 110;
+const EMBEDDED_MEDIA_STUDIO_ID: u16 = 111;
 const MEDIA_SERVER_LABEL: &str = "sd-server";
 const MEDIA_SERVER_PORT: u16 = 12347;
 const MEDIA_SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -96,6 +97,8 @@ struct RuntimeManifest {
     #[serde(default)]
     #[allow(dead_code)]
     sd_server_source_commit: Option<String>,
+    #[serde(default)]
+    media_studio_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -621,8 +624,8 @@ impl AppState {
             {
                 return Err(format!(
                     "«{}» — это diffusion-модель для видео/изображений ({}), а не языковая GGUF. \
-                     llama.cpp не запускает такие модели; для видео нужен отдельный diffusion-runtime \
-                     (ComfyUI/diffusers). Выберите текстовую или мультимодальную GGUF-модель.",
+                     Откройте вкладку «Видео и фото» и «Открыть Video Studio» — там она запускается \
+                     через встроенный stable-diffusion.cpp. Для текстового чата выберите языковую GGUF.",
                     model.display_name, family
                 ));
             }
@@ -1190,6 +1193,17 @@ impl AppState {
             binary,
             expected_sha256,
         )?;
+        let studio_sha256 = manifest
+            .media_studio_sha256
+            .as_deref()
+            .ok_or_else(|| "No embedded Video Studio page is bundled".to_string())?;
+        let studio_bytes = embedded_runtime_resource(EMBEDDED_MEDIA_STUDIO_ID)?;
+        let media_dir = self.storage.data_dir().join("media");
+        std::fs::create_dir_all(&media_dir)
+            .map_err(|e| format!("Cannot create media directory: {e}"))?;
+        let studio_filename = format!("studio-{studio_sha256}.html");
+        extract_verified_file(&media_dir, &studio_filename, studio_bytes, studio_sha256)?;
+        let studio_path = media_dir.join(&studio_filename);
 
         if !self.supervisor.is_running(MEDIA_SERVER_LABEL).await? {
             let model_dir = self
@@ -1202,10 +1216,12 @@ impl AppState {
                 .to_string_lossy()
                 .trim_start_matches("\\\\?\\")
                 .to_string();
-            let output_dir = self.storage.data_dir().join("media");
-            std::fs::create_dir_all(&output_dir)
-                .map_err(|e| format!("Cannot create media output directory: {e}"))?;
+            let output_dir = media_dir.clone();
             let output_text = output_dir
+                .to_string_lossy()
+                .trim_start_matches("\\\\?\\")
+                .to_string();
+            let studio_text = studio_path
                 .to_string_lossy()
                 .trim_start_matches("\\\\?\\")
                 .to_string();
@@ -1223,6 +1239,8 @@ impl AppState {
                 OsString::from("--listen-port"),
                 OsString::from(MEDIA_SERVER_PORT.to_string()),
                 OsString::from("--offload-to-cpu"),
+                OsString::from("--serve-html-path"),
+                OsString::from(studio_text),
             ];
             *self.media_error.write().await = None;
             if let Err(error) = self
@@ -2099,8 +2117,8 @@ fn format_runtime_startup_failure(error: &str, diagnostics: &[String]) -> String
     if has_diffusion_tensor_dimensions(diagnostics) {
         format!(
             "Файл похож на diffusion-модель для видео или изображений (например, LTX Video или Wan), \
-             а не на языковую GGUF. llama.cpp не запускает diffusion-модели: для них нужен ComfyUI/diffusers. \
-             Выберите текстовую или мультимодальную GGUF-модель.\n\n{detail}"
+             а не на языковую GGUF. llama.cpp не запускает diffusion-модели: откройте «Видео и фото» → \
+             Video Studio, там используется встроенный stable-diffusion.cpp.\n\n{detail}"
         )
     } else if has_unsupported_model_architecture(error, diagnostics) {
         format!(
@@ -2431,7 +2449,7 @@ mod tests {
         let message =
             format_runtime_startup_failure("llama-server exited before readiness", &diagnostics);
         assert!(message.contains("diffusion-модель"));
-        assert!(message.contains("ComfyUI/diffusers"));
+        assert!(message.contains("Video Studio"));
     }
 
     #[test]
