@@ -49,3 +49,7 @@
 .DS_Store
 Thumbs.db
 /.probe_*
+/.sd-src/
+/.heretic-check/
+/.llama-latest/
+/.llama-new-*/
