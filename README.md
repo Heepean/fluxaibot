@@ -6,6 +6,8 @@ FluxAiBot is a Windows desktop application with a Windows 11-style interface for
 
 The interface supports English, Russian, Ukrainian, Spanish, Simplified Chinese, German, French, Brazilian Portuguese, Japanese, and Arabic. By default, FluxAiBot follows the Windows language; you can choose another language in **Settings → Interface language**. Your choice is saved on this device. Unsupported Windows languages fall back to English. Core navigation, labels, statuses, and controls are localized; some technical messages and text supplied by other applications may remain in their original language.
 
+![FluxAiBot app icon](docs/screenshots/icon.png)
+
 ![FluxAiBot model catalog](docs/screenshots/fluxaibot.png)
 
 ![FluxAiBot built-in chat](docs/screenshots/chat.png)
