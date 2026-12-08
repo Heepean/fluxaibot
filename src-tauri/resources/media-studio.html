@@ -297,7 +297,7 @@
             eyebrow: "WAN 2.2 · LOCAL DIFFUSION", heading: "Describe the video once. The rest is automatic.",
             intro: "Type a prompt, add a photo or video if needed, choose 16:9 or 9:16 and generate. Wan 2.1 VACE, UMT5 and VAE are selected automatically.",
             promptPlaceholder: "A cinematic shot of a red fox walking through snowy woods, soft morning light, slow camera movement",
-            uploadImage: "Photo (start frame)", uploadImageHint: "Add a photo", uploadVideo: "Video to edit", uploadVideoHint: "Add a video", vaceFrameLimit: "With a photo or video VACE supports up to 9 frames on this PC. Reduce frames to 9.",
+            uploadImage: "Photo (start frame)", uploadImageHint: "Add a photo", uploadVideo: "Video to edit", uploadVideoHint: "Add a video", vaceFrameLimit: "With a photo or video VACE supports up to 9 frames on this PC. Reduce frames to 9.", convertingVideo: "Extracting video frames…", videoUnsupported: "Unsupported video. Use MP4 or WebM up to 10 seconds.",
             fast: "Fast", fastHint: "Quick preview", balanced: "Balanced", balancedHint: "Good quality", quality: "Quality", qualityHint: "Slow, best detail",
             advanced: "Advanced settings", negative: "Negative prompt", steps: "Steps", frames: "Frames", width: "Width", height: "Height", fps: "FPS", seed: "Seed (empty = random)",
             generate: "Generate video", cancel: "Cancel", ready: "Ready", result: "Result", download: "Download", empty: "Your video will appear here.",
@@ -312,7 +312,7 @@
             eyebrow: "WAN 2.2 · ЛОКАЛЬНАЯ DIFFUSION", heading: "Опишите видео один раз. Остальное — автоматически.",
             intro: "Введите промпт, при необходимости добавьте фото или видео, выберите 16:9 или 9:16 и нажмите «Сгенерировать». Wan 2.1 VACE, UMT5 и VAE выберутся сами.",
             promptPlaceholder: "Кинематографичный кадр: рыжий лис идёт по заснеженному лесу, мягкий утренний свет, медленное движение камеры",
-            uploadImage: "Фото (начальный кадр)", uploadImageHint: "Можно добавить фото", uploadVideo: "Видео для редактирования", uploadVideoHint: "Можно добавить видео", vaceFrameLimit: "С фото или видео VACE на этом ПК поддерживает максимум 9 кадров. Уменьшите количество кадров до 9.",
+            uploadImage: "Фото (начальный кадр)", uploadImageHint: "Можно добавить фото", uploadVideo: "Видео для редактирования", uploadVideoHint: "Можно добавить видео", vaceFrameLimit: "С фото или видео VACE на этом ПК поддерживает максимум 9 кадров. Уменьшите количество кадров до 9.", convertingVideo: "Извлекаем кадры видео…", videoUnsupported: "Формат видео не поддерживается. Нужен MP4 или WebM до 10 секунд.",
             fast: "Быстро", fastHint: "Быстрый превью", balanced: "Баланс", balancedHint: "Хорошее качество", quality: "Качество", qualityHint: "Долго, максимум деталей",
             advanced: "Дополнительные настройки", negative: "Негативный промпт", steps: "Шаги", frames: "Кадры", width: "Ширина", height: "Высота", fps: "FPS", seed: "Seed (пусто = случайно)",
             generate: "Сгенерировать видео", cancel: "Отмена", ready: "Готово", result: "Результат", download: "Скачать", empty: "Здесь появится ваше видео.",
@@ -554,6 +554,49 @@
         });
     }
 
+    // VACE accepts control frames as base64 images. Extract nine frames in the
+    // browser so MP4/H.264 does not depend on the server's video decoder.
+    async function extractVideoFrames(file) {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = 'auto';
+        const sourceUrl = URL.createObjectURL(file);
+        video.src = sourceUrl;
+        await new Promise((resolve, reject) => {
+            video.onloadedmetadata = resolve;
+            video.onerror = () => reject(new Error(t('videoUnsupported')));
+        });
+        const count = 9;
+        const fps = 8;
+        const duration = Number.isFinite(video.duration) ? video.duration : count / fps;
+        const seconds = Math.min(duration, count / fps);
+        const targetWidth = aspect === '9:16' ? 480 : 832;
+        const targetHeight = aspect === '9:16' ? 832 : 480;
+        const canvas = document.createElement('canvas');
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+        const context = canvas.getContext('2d');
+        const frames = [];
+        for (let index = 0; index < count; index += 1) {
+            const time = (index / Math.max(1, count - 1)) * Math.max(0.01, seconds - 0.02);
+            await new Promise((resolve, reject) => {
+                video.onseeked = resolve;
+                video.onerror = () => reject(new Error(t('videoUnsupported')));
+                video.currentTime = time;
+            });
+            context.fillStyle = '#000';
+            context.fillRect(0, 0, targetWidth, targetHeight);
+            const scale = Math.min(targetWidth / video.videoWidth, targetHeight / video.videoHeight);
+            const width = video.videoWidth * scale;
+            const height = video.videoHeight * scale;
+            context.drawImage(video, (targetWidth - width) / 2, (targetHeight - height) / 2, width, height);
+            frames.push(canvas.toDataURL('image/jpeg', 0.9));
+        }
+        URL.revokeObjectURL(sourceUrl);
+        return frames;
+    }
+
     function makeBlob(result) {
         const raw = result?.data || result?.b64_json || result?.video || result?.base64;
         if (!raw) return null;
@@ -673,7 +716,7 @@
         if (seed) body.seed = Number(seed);
         if (imageData) body.init_image = imageData;
         if (videoData) {
-            body.control_video = videoData;
+            body.control_frames = videoData;
             body.vace_strength = 1.0;
         }
         try {
@@ -716,8 +759,23 @@
     });
     $('videoFile').addEventListener('change', async event => {
         const file = event.target.files?.[0];
-        videoData = file ? await readFileAsDataUrl(file) : null;
-        $('videoName').textContent = file ? file.name : t('uploadVideoHint');
+        if (!file) {
+            videoData = null;
+            $('videoName').textContent = t('uploadVideoHint');
+            return;
+        }
+        try {
+            setStatus('convertingVideo');
+            setError('');
+            videoData = await extractVideoFrames(file);
+            $('videoName').textContent = file.name;
+            setStatus('ready');
+        } catch (error) {
+            videoData = null;
+            $('videoName').textContent = t('videoUnsupported');
+            setStatus('failed');
+            setError(String(error.message || error));
+        }
     });
     $('generate').addEventListener('click', generate);
     $('cancel').addEventListener('click', cancel);

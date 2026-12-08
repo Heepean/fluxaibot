@@ -12,7 +12,7 @@
   "sd_server_version": "1.0.0",
   "sd_server_source": "https://github.com/leejet/stable-diffusion.cpp",
   "sd_server_source_commit": "da1c031c0b1b0d3c4ee1a8fdfaa124be8eb8c723",
-  "media_studio_sha256": "bcd140865daa20fc7c8080bbad9cac960dc84d3cbf2b02998fdd99ed1f856ba0",
+  "media_studio_sha256": "d35f3bf709066f1e5f77cb81f45b9b2207e8fb2432341fa23efa9af001952235",
   "cuda_dependencies": [
     {
       "filename": "cublas64_13.dll",
@@ -71,6 +71,7 @@
     }
   }
 }
+
 
 
 
