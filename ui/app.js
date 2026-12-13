@@ -22,7 +22,6 @@ const app = {
     heartbeat: null,
     hubModels: [],
     hubDownloadPoll: null,
-    mediaStatus: null,
     chat: {
         messages: [],
         busy: false,
@@ -40,8 +39,7 @@ const app = {
         await Promise.all([
             this.loadStatus(),
             this.loadIntegrations(),
-            this.loadLmStudioStatus(),
-            this.loadMediaStatus()
+            this.loadLmStudioStatus()
         ]);
         if (this.modelsFolder) await this.scanModels();
         this.startHeartbeat();
@@ -133,9 +131,7 @@ const app = {
             'save-settings': () => this.saveSettings(),
             'collect-diagnostics': () => this.collectDiagnostics(),
             'clear-log': () => this.clearLog(),
-            'clear-chat': () => this.clearChat(),
-            'open-media-studio': () => this.openMediaStudio(),
-            'stop-media-studio': () => this.stopMediaStudio()
+            'clear-chat': () => this.clearChat()
         };
         const handler = actions[action];
         if (handler) handler();
@@ -167,8 +163,7 @@ const app = {
         await Promise.all([
             this.loadStatus(),
             this.loadIntegrations(),
-            this.loadLmStudioStatus(),
-            this.loadMediaStatus()
+            this.loadLmStudioStatus()
         ]);
         this.addLog('Состояние приложения обновлено.');
     },
@@ -650,22 +645,6 @@ const app = {
         }
     },
 
-    isDiffusionModel(model) {
-        const architecture = String(model.architecture || '').toLowerCase();
-        const name = String(model.display_name || model.path || '').toLowerCase();
-        const families = [
-            'ltxv', 'ltx', 'wan', 'hunyuan_video', 'hunyuanvideo', 'cogvideox',
-            'mochi', 'animatediff', 'svd', 'stable_diffusion', 'sdxl', 'flux',
-            'pixart', 'auraflow', 'kolors', 'lumina', 'hidream', 'cosmos'
-        ];
-        if (families.some(family =>
-            architecture === family
-            || architecture.startsWith(`${family}_`)
-            || architecture.startsWith(`${family}-`)
-        )) return true;
-        return /(^|[-_/])ltx|wan2|hunyuan.*video|cogvideo|animatediff/.test(name);
-    },
-
     formatContextTokens(tokens) {
         const value = Number(tokens);
         if (!Number.isFinite(value) || value <= 0) return '—';
@@ -821,59 +800,6 @@ const app = {
         empty.append(title, description);
         container.replaceChildren(empty);
         this.updateChatControls(this.status?.runtime_state || 'stopped', this.status || {});
-    },
-
-    async loadMediaStatus() {
-        try {
-            const status = await TauriAPI.invoke('get_media_status');
-            this.mediaStatus = status;
-            this.updateMediaStatus(status);
-        } catch (_) {
-            this.updateMediaStatus({ running: false });
-        }
-    },
-
-    updateMediaStatus(status) {
-        const label = document.getElementById('media-status');
-        const stop = document.getElementById('media-stop');
-        if (!label) return;
-        const running = Boolean(status?.running);
-        if (stop) stop.hidden = !running;
-        if (running) {
-            label.textContent = `Studio запущен: ${status.url || 'http://127.0.0.1:12347'}`;
-        } else if (status?.error) {
-            label.textContent = `Ошибка: ${status.error}`;
-        } else {
-            label.textContent = 'Не запущено';
-        }
-    },
-
-    async openMediaStudio() {
-        const buttons = document.querySelectorAll('[data-action="open-media-studio"]');
-        buttons.forEach(button => { button.disabled = true; });
-        this.showMessage('Запускаем Diffusion Studio…', 'info');
-        try {
-            const url = await TauriAPI.invoke('open_media_studio', {
-                locale: window.FluxAiBotI18n.getLocale()
-            });
-            await this.loadMediaStatus();
-            this.showMessage('Video Studio открыт. Выберите модель, text encoder и VAE в окне Studio.', 'success');
-            this.addLog(`Diffusion Studio запущен: ${url}`);
-        } catch (error) {
-            this.showMessage(`Не удалось запустить Video Studio: ${this.errorMessage(error)}`);
-        } finally {
-            buttons.forEach(button => { button.disabled = false; });
-        }
-    },
-
-    async stopMediaStudio() {
-        try {
-            await TauriAPI.invoke('stop_media_studio');
-            await this.loadMediaStatus();
-            this.showMessage('Diffusion Studio остановлен.', 'info');
-        } catch (error) {
-            this.showMessage(`Не удалось остановить Video Studio: ${this.errorMessage(error)}`);
-        }
     },
 
     renderChatMessage(role, text) {
@@ -1544,7 +1470,6 @@ const app = {
             const projector = model.role === 'projector' || /mmproj/i.test(
                 `${model.display_name || ''} ${model.path || ''}`
             );
-            const diffusion = this.isDiffusionModel(model);
             const shardTotal = Number(model.shard_total || 0);
             const shardIndex = Number(model.shard_index || 0);
             const shardMissing = Number(model.shard_missing || 0);
@@ -1552,7 +1477,7 @@ const app = {
             const nonFirstShard = shardTotal > 1 && shardIndex > 1;
             const blocked = projector || incompleteShard || nonFirstShard;
             const card = document.createElement('article');
-            card.className = `model-card${active ? ' is-active' : ''}${projector ? ' is-projector' : ''}${diffusion ? ' is-diffusion' : ''}`;
+            card.className = `model-card${active ? ' is-active' : ''}${projector ? ' is-projector' : ''}`;
 
             const head = document.createElement('div');
             head.className = 'model-card-head';
@@ -1573,11 +1498,6 @@ const app = {
                 const badge = document.createElement('span');
                 badge.className = 'model-badge model-badge-projector';
                 badge.textContent = 'Проектор';
-                head.append(badge);
-            } else if (diffusion) {
-                const badge = document.createElement('span');
-                badge.className = 'model-badge';
-                badge.textContent = 'Видео / изображения';
                 head.append(badge);
             } else if (incompleteShard) {
                 const badge = document.createElement('span');
@@ -1604,13 +1524,11 @@ const app = {
             note.className = 'model-note';
             note.textContent = projector
                 ? 'Файл mmproj дополняет мультимодальную модель и не запускается отдельно. Выберите основной GGUF-файл.'
-                : diffusion
-                    ? 'Это diffusion-модель для видео/изображений. Откройте «Видео и фото» → «Открыть Video Studio», выберите рецепт и сгенерируйте видео или изображение.'
-                    : incompleteShard
-                        ? `Набор GGUF неполный: не хватает ${shardMissing} частей. Скачайте все части в одну папку.`
-                        : nonFirstShard
-                            ? `Это часть ${shardIndex} из ${shardTotal}. Запустите первую часть набора — llama.cpp сам найдёт остальные.`
-                            : '';
+                : incompleteShard
+                    ? `Набор GGUF неполный: не хватает ${shardMissing} частей. Скачайте все части в одну папку.`
+                    : nonFirstShard
+                        ? `Это часть ${shardIndex} из ${shardTotal}. Запустите первую часть набора — llama.cpp сам найдёт остальные.`
+                        : '';
             const footer = document.createElement('div');
             footer.className = 'model-card-footer';
             const format = document.createElement('span');
@@ -1626,33 +1544,29 @@ const app = {
             const runtimeState = this.status?.runtime_state;
             const switching = runtimeState === 'ready' && !active;
             start.className = `btn btn-small ${active ? 'btn-secondary' : 'btn-primary'}`;
-            start.dataset.action = diffusion
-                ? 'open-media-studio'
-                : active
-                    ? 'stop-runtime'
-                    : switching
-                        ? 'switch-model'
-                        : 'start-model';
+            start.dataset.action = active
+                ? 'stop-runtime'
+                : switching
+                    ? 'switch-model'
+                    : 'start-model';
             start.dataset.modelId = model.id;
             start.textContent = projector
                 ? 'Не запускается отдельно'
-                : diffusion
-                    ? 'Открыть Studio'
-                    : incompleteShard
-                        ? 'Нет частей набора'
-                        : nonFirstShard
-                            ? 'Выберите 1-ю часть'
-                            : active
-                                ? 'Остановить'
-                                : switching
-                                    ? 'Переключить на эту'
-                                    : ['starting', 'loading', 'stopping'].includes(runtimeState)
-                                        ? 'Подождите…'
-                                        : 'Запустить';
+                : incompleteShard
+                    ? 'Нет частей набора'
+                    : nonFirstShard
+                        ? 'Выберите 1-ю часть'
+                        : active
+                            ? 'Остановить'
+                            : switching
+                                ? 'Переключить на эту'
+                                : ['starting', 'loading', 'stopping'].includes(runtimeState)
+                                    ? 'Подождите…'
+                                    : 'Запустить';
             start.disabled = blocked || ['starting', 'loading', 'stopping'].includes(runtimeState);
             footer.append(format, start);
             card.append(head, path);
-            if (projector || diffusion || incompleteShard || nonFirstShard) card.append(note);
+            if (projector || incompleteShard || nonFirstShard) card.append(note);
             card.append(footer);
             grid.append(card);
         });
@@ -1692,10 +1606,6 @@ const app = {
         }
         if (model.role === 'projector' || /mmproj/i.test(`${model.display_name || ''} ${model.path || ''}`)) {
             this.showMessage('Это файл визуального проектора mmproj, его нельзя запустить отдельно. Выберите основной GGUF-файл модели.');
-            return;
-        }
-        if (this.isDiffusionModel(model)) {
-            await this.openMediaStudio();
             return;
         }
         if (Number(model.shard_total) > 1 && Number(model.shard_index) > 1) {

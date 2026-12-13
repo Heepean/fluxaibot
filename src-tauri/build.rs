@@ -2,7 +2,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
-const RUNTIME_RESOURCES: [(&str, u16); 11] = [
+const RUNTIME_RESOURCES: [(&str, u16); 9] = [
     ("resources/llama-server.exe", 101),
     ("resources/llama-server-vulkan.exe", 102),
     ("resources/llama-server-cuda.exe", 103),
@@ -12,8 +12,6 @@ const RUNTIME_RESOURCES: [(&str, u16); 11] = [
     ("resources/cuda/msvcp140.dll", 107),
     ("resources/cuda/vcruntime140.dll", 108),
     ("resources/cuda/vcruntime140_1.dll", 109),
-    ("resources/sd-server.exe", 110),
-    ("resources/media-studio.html", 111),
 ];
 
 fn main() {

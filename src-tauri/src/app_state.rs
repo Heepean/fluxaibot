@@ -39,11 +39,6 @@ const RUNTIME_MANIFEST: &str = include_str!("../resources/runtime-manifest.json"
 const EMBEDDED_CPU_RUNTIME_ID: u16 = 101;
 const EMBEDDED_VULKAN_RUNTIME_ID: u16 = 102;
 const EMBEDDED_CUDA_RUNTIME_ID: u16 = 103;
-const EMBEDDED_MEDIA_SERVER_ID: u16 = 110;
-const EMBEDDED_MEDIA_STUDIO_ID: u16 = 111;
-const MEDIA_SERVER_LABEL: &str = "sd-server";
-const MEDIA_SERVER_PORT: u16 = 12347;
-const MEDIA_SERVER_READY_TIMEOUT: Duration = Duration::from_secs(120);
 
 async fn load_or_create_api_token(storage: &Storage) -> AppResult<TokenManager> {
     if let Some(token) = storage.get_setting(API_TOKEN_SETTING).await? {
@@ -90,15 +85,6 @@ struct RuntimeManifest {
     cuda_sha256: Option<String>,
     #[serde(default)]
     cuda_dependencies: Vec<RuntimeDependency>,
-    #[serde(default)]
-    sd_server_sha256: Option<String>,
-    #[serde(default)]
-    sd_server_version: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    sd_server_source_commit: Option<String>,
-    #[serde(default)]
-    media_studio_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -131,7 +117,6 @@ pub struct AppState {
     pub runtime_kv_cache: Arc<RwLock<KvCacheMode>>,
     pub runtime_effective_kv_cache: Arc<RwLock<Option<KvCacheMode>>>,
     pub runtime_effective_load_mode: Arc<RwLock<Option<LoadMode>>>,
-    pub media_error: Arc<RwLock<Option<String>>>,
     pub models_folder: Arc<RwLock<Option<PathBuf>>>,
     pub model_roots: Arc<RwLock<Vec<PathBuf>>>,
     pub discovered_models: Arc<RwLock<Vec<ModelRecord>>>,
@@ -228,7 +213,6 @@ impl AppState {
             runtime_kv_cache: Arc::new(RwLock::new(runtime_kv_cache)),
             runtime_effective_kv_cache: Arc::new(RwLock::new(None)),
             runtime_effective_load_mode: Arc::new(RwLock::new(None)),
-            media_error: Arc::new(RwLock::new(None)),
             models_folder: Arc::new(RwLock::new(models_folder)),
             model_roots: Arc::new(RwLock::new(Vec::new())),
             discovered_models: Arc::new(RwLock::new(Vec::new())),
@@ -615,18 +599,6 @@ impl AppState {
                 return Err(format!(
                     "Набор GGUF неполный: отсутствуют {}. Скачайте все части набора в одну папку.",
                     missing.join(", ")
-                ));
-            }
-        }
-        if let Ok(header) = read_gguf_header_summary(&model_path) {
-            if let Some(family) =
-                diffusion_model_family(header.architecture.as_deref(), &model.display_name)
-            {
-                return Err(format!(
-                    "«{}» — это diffusion-модель для видео/изображений ({}), а не языковая GGUF. \
-                     Откройте вкладку «Видео и фото» и «Открыть Video Studio» — там она запускается \
-                     через встроенный stable-diffusion.cpp. Для текстового чата выберите языковую GGUF.",
-                    model.display_name, family
                 ));
             }
         }
@@ -1165,130 +1137,6 @@ impl AppState {
         Ok(json!({"status": "stopped"}))
     }
 
-    pub async fn media_server_running(&self) -> AppResult<bool> {
-        self.supervisor.is_running(MEDIA_SERVER_LABEL).await
-    }
-
-    pub async fn stop_media_server(&self) -> AppResult<()> {
-        *self.media_error.write().await = None;
-        if self.supervisor.is_running(MEDIA_SERVER_LABEL).await? {
-            self.supervisor.kill(MEDIA_SERVER_LABEL).await?;
-        }
-        Ok(())
-    }
-
-    pub async fn ensure_media_server(&self) -> AppResult<String> {
-        let manifest: RuntimeManifest = serde_json::from_str(RUNTIME_MANIFEST)
-            .map_err(|e| format!("Invalid bundled runtime manifest: {e}"))?;
-        let expected_sha256 = manifest
-            .sd_server_sha256
-            .as_deref()
-            .ok_or_else(|| "No diffusion media server is bundled".to_string())?;
-        let version = manifest.sd_server_version.as_deref().unwrap_or("1.0.0");
-        let filename = format!("sd-server-{version}-{expected_sha256}.exe");
-        let binary = embedded_runtime_resource(EMBEDDED_MEDIA_SERVER_ID)?;
-        let executable = extract_runtime_dependency(
-            self.storage.data_dir(),
-            &filename,
-            binary,
-            expected_sha256,
-        )?;
-        let studio_sha256 = manifest
-            .media_studio_sha256
-            .as_deref()
-            .ok_or_else(|| "No embedded Video Studio page is bundled".to_string())?;
-        let studio_bytes = embedded_runtime_resource(EMBEDDED_MEDIA_STUDIO_ID)?;
-        let media_dir = self.storage.data_dir().join("media");
-        std::fs::create_dir_all(&media_dir)
-            .map_err(|e| format!("Cannot create media directory: {e}"))?;
-        let studio_filename = format!("studio-{studio_sha256}.html");
-        extract_verified_file(&media_dir, &studio_filename, studio_bytes, studio_sha256)?;
-        let studio_path = media_dir.join(&studio_filename);
-
-        if !self.supervisor.is_running(MEDIA_SERVER_LABEL).await? {
-            let model_dir = self
-                .models_folder
-                .read()
-                .await
-                .clone()
-                .unwrap_or_else(|| self.storage.data_dir().join("models"));
-            let model_dir_text = model_dir
-                .to_string_lossy()
-                .trim_start_matches("\\\\?\\")
-                .to_string();
-            let output_dir = media_dir.clone();
-            let output_text = output_dir
-                .to_string_lossy()
-                .trim_start_matches("\\\\?\\")
-                .to_string();
-            let studio_text = studio_path
-                .to_string_lossy()
-                .trim_start_matches("\\\\?\\")
-                .to_string();
-            let env_allowlist = ["SystemRoot", "PATH", "TEMP", "TMP"]
-                .into_iter()
-                .map(str::to_string)
-                .collect::<Vec<_>>();
-            let args = vec![
-                OsString::from("--model-dir"),
-                OsString::from(&model_dir_text),
-                OsString::from("--output-dir"),
-                OsString::from(&output_text),
-                OsString::from("--listen-ip"),
-                OsString::from("127.0.0.1"),
-                OsString::from("--listen-port"),
-                OsString::from(MEDIA_SERVER_PORT.to_string()),
-                OsString::from("--offload-to-cpu"),
-                OsString::from("--backend"),
-                OsString::from("te=cpu"),
-                OsString::from("--vae-tiling"),
-                OsString::from("--vae-tile-size"),
-                OsString::from("64"),
-                OsString::from("--max-vram"),
-                OsString::from("8"),
-                OsString::from("--serve-html-path"),
-                OsString::from(studio_text),
-            ];
-            *self.media_error.write().await = None;
-            if let Err(error) = self
-                .supervisor
-                .spawn(
-                    MEDIA_SERVER_LABEL,
-                    executable,
-                    args,
-                    &env_allowlist,
-                    Some(model_dir.clone()),
-                )
-                .await
-            {
-                *self.media_error.write().await = Some(error.clone());
-                return Err(error);
-            }
-        }
-
-        let url = format!("http://127.0.0.1:{MEDIA_SERVER_PORT}");
-        let deadline = Instant::now() + MEDIA_SERVER_READY_TIMEOUT;
-        loop {
-            let attempt_error = match self.http_client.get(&url).send().await {
-                Ok(response) if response.status().is_success() => return Ok(url),
-                Ok(response) => Some(format!("media server returned {}", response.status())),
-                Err(error) => Some(error.to_string()),
-            };
-            if Instant::now() >= deadline {
-                let _ = self.supervisor.kill(MEDIA_SERVER_LABEL).await;
-                let last_error =
-                    attempt_error.unwrap_or_else(|| "media server did not start".to_string());
-                let error = format!(
-                    "Diffusion Studio did not become ready within {} seconds: {last_error}",
-                    MEDIA_SERVER_READY_TIMEOUT.as_secs()
-                );
-                *self.media_error.write().await = Some(error.clone());
-                return Err(error);
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-    }
-
     pub async fn scan_models(&self, folders: &[String]) -> AppResult<serde_json::Value> {
         if folders.is_empty() {
             return Err("Select at least one folder to scan for GGUF models".to_string());
@@ -1343,9 +1191,6 @@ impl AppState {
         }
         if let Err(error) = self.stop_runtime().await {
             eprintln!("Failed to stop llama-server during shutdown: {error}");
-        }
-        if let Err(error) = self.stop_media_server().await {
-            eprintln!("Failed to stop the diffusion media server during shutdown: {error}");
         }
         self.storage.close().await;
     }
@@ -1408,8 +1253,10 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
                 if !entry.file_type().is_dir() {
                     return true;
                 }
-                let name = entry.file_name().to_string_lossy();
-                !name.starts_with(".fluxaibot-") && !is_media_sidecar_directory(&name)
+                !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".fluxaibot-")
             })
         {
             let entry = entry.map_err(|e| format!("Failed while scanning {folder}: {e}"))?;
@@ -1542,21 +1389,6 @@ fn parse_gguf_shard(path: &Path) -> Option<GgufShardInfo> {
     })
 }
 
-fn is_media_sidecar_directory(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "text_encoders"
-            | "vae"
-            | "vae_approx"
-            | "loras"
-            | "embeddings"
-            | "controlnet"
-            | "upscale_models"
-            | "taesd"
-            | "clip_vision"
-    )
-}
-
 fn missing_shard_parts(path: &Path) -> Vec<String> {
     let Some(shard) = parse_gguf_shard(path) else {
         return Vec::new();
@@ -1575,46 +1407,6 @@ fn missing_shard_parts(path: &Path) -> Vec<String> {
             (!directory.join(&file_name).is_file()).then_some(file_name)
         })
         .collect()
-}
-
-/// Detect diffusion/video GGUFs that llama.cpp cannot load. These files are
-/// produced for ComfyUI/diffusers and have a different tensor layout.
-fn diffusion_model_family(architecture: Option<&str>, display_name: &str) -> Option<&'static str> {
-    let architecture = architecture.unwrap_or_default().to_ascii_lowercase();
-    const FAMILIES: [(&str, &str); 18] = [
-        ("ltxv", "LTX Video"),
-        ("ltx", "LTX Video"),
-        ("wan", "Wan Video"),
-        ("hunyuan_video", "Hunyuan Video"),
-        ("hunyuanvideo", "Hunyuan Video"),
-        ("cogvideox", "CogVideoX"),
-        ("mochi", "Mochi Video"),
-        ("animatediff", "AnimateDiff"),
-        ("svd", "Stable Video Diffusion"),
-        ("stable_diffusion", "Stable Diffusion"),
-        ("sdxl", "SDXL"),
-        ("flux", "FLUX"),
-        ("pixart", "PixArt"),
-        ("auraflow", "AuraFlow"),
-        ("kolors", "Kolors"),
-        ("lumina", "Lumina"),
-        ("hidream", "HiDream"),
-        ("cosmos", "Cosmos"),
-    ];
-    for (prefix, label) in FAMILIES {
-        if architecture == prefix
-            || architecture.starts_with(&format!("{prefix}_"))
-            || architecture.starts_with(&format!("{prefix}-"))
-        {
-            return Some(label);
-        }
-    }
-
-    let name = display_name.to_ascii_lowercase();
-    if name.contains("ltx-") || name.contains("ltxv") || name.contains("wan2") {
-        return Some("Video diffusion");
-    }
-    None
 }
 
 fn model_exceeds_memory_budget(model_size_bytes: u64, available_memory_bytes: u64) -> bool {
@@ -2047,16 +1839,6 @@ fn has_memory_allocation_failure(error: &str, diagnostics: &[String]) -> bool {
     })
 }
 
-fn has_diffusion_tensor_dimensions(diagnostics: &[String]) -> bool {
-    diagnostics.iter().any(|line| {
-        let line = line.to_ascii_lowercase();
-        (line.contains("patch_embedding") || line.contains("video"))
-            && (line.contains("invalid number of dimensions")
-                || line.contains("5 > 4")
-                || line.contains("failed to read tensor info"))
-    })
-}
-
 fn has_unsupported_model_architecture(error: &str, diagnostics: &[String]) -> bool {
     let diagnostics = std::iter::once(error).chain(diagnostics.iter().map(String::as_str));
     diagnostics.into_iter().any(|line| {
@@ -2121,13 +1903,7 @@ fn format_runtime_startup_failure(error: &str, diagnostics: &[String]) -> String
         )
     };
 
-    if has_diffusion_tensor_dimensions(diagnostics) {
-        format!(
-            "Файл похож на diffusion-модель для видео или изображений (например, LTX Video или Wan), \
-             а не на языковую GGUF. llama.cpp не запускает diffusion-модели: откройте «Видео и фото» → \
-             Video Studio, там используется встроенный stable-diffusion.cpp.\n\n{detail}"
-        )
-    } else if has_unsupported_model_architecture(error, diagnostics) {
+    if has_unsupported_model_architecture(error, diagnostics) {
         format!(
             "Архитектура модели не поддерживается этим backend-ом встроенного llama.cpp. \
              FluxAiBot попробует остальные backend-ы; если ошибка повторяется на всех, нужна другая GGUF-модель \
@@ -2400,33 +2176,6 @@ mod tests {
     }
 
     #[test]
-    fn media_sidecar_directories_are_not_listed_as_models() {
-        assert!(is_media_sidecar_directory("text_encoders"));
-        assert!(is_media_sidecar_directory("VAE"));
-        assert!(is_media_sidecar_directory("vae_approx"));
-        assert!(is_media_sidecar_directory("loras"));
-        assert!(!is_media_sidecar_directory("models"));
-        assert!(!is_media_sidecar_directory("diffusion_models"));
-    }
-
-    #[test]
-    fn detects_diffusion_and_video_gguf_families() {
-        assert_eq!(
-            diffusion_model_family(Some("ltxv"), "ltx-2.3-22b.gguf"),
-            Some("LTX Video")
-        );
-        assert_eq!(
-            diffusion_model_family(Some("wan"), "Wan2.2-TI2V-5B.gguf"),
-            Some("Wan Video")
-        );
-        assert_eq!(
-            diffusion_model_family(None, "Wan2.2-TI2V-5B-Q8_0.gguf"),
-            Some("Video diffusion")
-        );
-        assert_eq!(diffusion_model_family(Some("qwen3"), "Qwen3-8B.gguf"), None);
-    }
-
-    #[test]
     fn parses_gguf_shards_and_reports_missing_parts() {
         let directory = tempfile::tempdir().unwrap();
         let first = directory.path().join("model-00001-of-00002.gguf");
@@ -2444,19 +2193,6 @@ mod tests {
         std::fs::write(&second, b"second").unwrap();
         assert!(missing_shard_parts(&first).is_empty());
         assert!(parse_gguf_shard(Path::new("model.gguf")).is_none());
-    }
-
-    #[test]
-    fn diffusion_tensor_errors_get_an_actionable_message() {
-        let diagnostics = vec![
-            "gguf_init_from_reader: tensor 'patch_embedding.weight' has invalid number of dimensions: 5 > 4"
-                .to_string(),
-            "llama_model_load: error loading model".to_string(),
-        ];
-        let message =
-            format_runtime_startup_failure("llama-server exited before readiness", &diagnostics);
-        assert!(message.contains("diffusion-модель"));
-        assert!(message.contains("Video Studio"));
     }
 
     #[test]
