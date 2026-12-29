@@ -6,6 +6,7 @@ use crate::model_hub::{self, DownloadProgress, DownloadState, HubSearchResult};
 use crate::runtime::gpu::{self, ComputeDevice, RuntimeBackend};
 use crate::runtime::lm_studio::LmStudioManager;
 use crate::runtime::process_supervisor::ProcessSupervisor;
+use crate::runtime::strata;
 use crate::runtime::{KvCacheMode, LoadMode};
 use crate::security::TokenManager;
 use crate::storage::Storage;
@@ -556,11 +557,17 @@ impl AppState {
         )? {
             let manifest: RuntimeManifest = serde_json::from_str(RUNTIME_MANIFEST)
                 .map_err(|e| format!("Invalid bundled runtime manifest: {e}"))?;
+            let active_is_strata = self
+                .active_model
+                .read()
+                .await
+                .as_ref()
+                .is_some_and(|model| strata::is_strata_path(&model.file_path));
             return Ok(json!({
                 "status": "ready",
                 "model": model_id,
-                "runtime_version": manifest.version,
-                "runtime_commit": manifest.source_commit,
+                "runtime_version": if active_is_strata { "strata".to_string() } else { manifest.version.clone() },
+                "runtime_commit": if active_is_strata { String::new() } else { manifest.source_commit.clone() },
                 "runtime_backend": self.runtime_backend.read().await.map(|backend| backend.as_str()),
                 "context_tokens": *self.runtime_effective_context_tokens.read().await,
                 "kv_cache": self
@@ -602,6 +609,11 @@ impl AppState {
                 ));
             }
         }
+        if strata::is_strata_path(&model_path) {
+            return self.start_strata_runtime(model).await;
+        }
+        let lora_adapters =
+            find_companion_lora_adapters(&model_path, model.architecture.as_deref());
         let context_tokens = *self.runtime_context_tokens.read().await;
         let context_warning = validate_model_context(&model_path, context_tokens)?;
         let (devices, hardware_warnings) = self.detect_compute_devices().await?;
@@ -615,6 +627,14 @@ impl AppState {
         let mut startup_warnings = hardware_warnings;
         if let Some(warning) = context_warning {
             startup_warnings.push(warning);
+        }
+        if !lora_adapters.is_empty() {
+            let names = lora_adapters
+                .iter()
+                .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            startup_warnings.push(format!("К модели применены LoRA-адаптеры: {names}."));
         }
         if estimated_memory > available_memory {
             startup_warnings.push(
@@ -713,6 +733,8 @@ impl AppState {
                     attempt.load_mode,
                     backend,
                     self.token.token(),
+                    model.architecture.as_deref(),
+                    &lora_adapters,
                 );
 
                 let launch_result = async {
@@ -923,6 +945,70 @@ impl AppState {
         }))
     }
 
+    /// Start a `.strata` pack through the installed Strata Terminal. Strata
+    /// listens on FluxAiBot's loopback runtime port and accepts its API token,
+    /// so the gateway and the built-in chat keep working without changes.
+    async fn start_strata_runtime(&self, model: ModelRecord) -> AppResult<serde_json::Value> {
+        let context_tokens = *self.runtime_context_tokens.read().await;
+        let kv_cache = *self.runtime_kv_cache.read().await;
+        {
+            let mut state = self.runtime_state.write().await;
+            if !matches!(*state, RuntimeState::Stopped | RuntimeState::Failed) {
+                return Err(format!(
+                    "Cannot start runtime while it is {}",
+                    state.as_str()
+                ));
+            }
+            *state = RuntimeState::Starting;
+        }
+        *self.runtime_error.write().await = None;
+        *self.runtime_warning.write().await = None;
+        *self.runtime_backend.write().await = None;
+        *self.compute_device.write().await = None;
+        *self.active_model.write().await = None;
+        *self.runtime_effective_context_tokens.write().await = None;
+        *self.runtime_effective_kv_cache.write().await = None;
+        *self.runtime_effective_load_mode.write().await = None;
+
+        let preset = strata::preset_name(&model.id);
+        if let Err(error) = strata::launch(
+            &model.file_path,
+            self.runtime_port,
+            context_tokens,
+            kv_cache,
+            self.token.token(),
+            &preset,
+        )
+        .await
+        {
+            *self.runtime_state.write().await = RuntimeState::Failed;
+            *self.runtime_error.write().await = Some(error.clone());
+            return Err(error);
+        }
+
+        let effective_kv = match kv_cache {
+            KvCacheMode::Auto | KvCacheMode::Q8_0 => KvCacheMode::Q8_0,
+            other => other,
+        };
+        let warning = "Модель запущена через движок Strata (Windows HIP). Режим загрузки llama.cpp не используется."
+            .to_string();
+        *self.active_model.write().await = Some(model.clone());
+        *self.runtime_effective_context_tokens.write().await = Some(context_tokens);
+        *self.runtime_effective_kv_cache.write().await = Some(effective_kv);
+        *self.runtime_warning.write().await = Some(warning.clone());
+        *self.runtime_state.write().await = RuntimeState::Ready;
+        Ok(json!({
+            "status": "ready",
+            "model": model.id,
+            "runtime_version": "strata",
+            "runtime_backend": null,
+            "context_tokens": context_tokens,
+            "requested_context_tokens": context_tokens,
+            "kv_cache": effective_kv.as_str(),
+            "warning": warning,
+        }))
+    }
+
     async fn wait_for_runtime(&self, mut cancel: watch::Receiver<bool>) -> AppResult<()> {
         let health_url = format!("http://127.0.0.1:{}/health", self.runtime_port);
         let deadline = Instant::now() + RUNTIME_READINESS_TIMEOUT;
@@ -1019,8 +1105,14 @@ impl AppState {
             .file_path
             .canonicalize()
             .map_err(|e| format!("Cannot resolve selected model path: {e}"))?;
-        if path.extension().and_then(|ext| ext.to_str()) != Some("gguf") {
-            return Err("The selected model must be a regular GGUF file".to_string());
+        let supported_extension =
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("gguf") || ext.eq_ignore_ascii_case("strata")
+                });
+        if !supported_extension {
+            return Err("The selected model must be a regular GGUF or .strata file".to_string());
         }
         if is_multimodal_projector(&path) {
             return Err(
@@ -1119,7 +1211,20 @@ impl AppState {
         *state = RuntimeState::Stopping;
         drop(state);
 
-        if let Err(error) = self.supervisor.kill(RUNTIME_LABEL).await {
+        let strata_model_id = self
+            .active_model
+            .read()
+            .await
+            .as_ref()
+            .filter(|model| strata::is_strata_path(&model.file_path))
+            .map(|model| model.id.clone());
+        if let Some(model_id) = strata_model_id {
+            if let Err(error) = strata::stop(&strata::preset_name(&model_id)).await {
+                *self.runtime_state.write().await = RuntimeState::Failed;
+                *self.runtime_error.write().await = Some(error.clone());
+                return Err(error);
+            }
+        } else if let Err(error) = self.supervisor.kill(RUNTIME_LABEL).await {
             *self.runtime_state.write().await = RuntimeState::Failed;
             *self.runtime_error.write().await = Some(error.clone());
             return Err(error);
@@ -1202,6 +1307,17 @@ impl AppState {
             if *self.runtime_state.read().await != RuntimeState::Ready {
                 continue;
             }
+            if self
+                .active_model
+                .read()
+                .await
+                .as_ref()
+                .is_some_and(|model| strata::is_strata_path(&model.file_path))
+            {
+                // Strata owns its background server; it is stopped through
+                // `strata launch --stop`, not through llama-server's supervisor.
+                continue;
+            }
 
             match self.supervisor.is_running(RUNTIME_LABEL).await {
                 Ok(true) => {}
@@ -1268,7 +1384,18 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"));
-            if !is_gguf {
+            let is_strata = entry
+                .path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("strata"));
+            if !is_gguf && !is_strata {
+                continue;
+            }
+            if is_strata && strata::is_strata_sidecar(entry.path()) {
+                continue;
+            }
+            if is_gguf && is_per_layer_embedding_sidecar(entry.path()) {
                 continue;
             }
 
@@ -1276,7 +1403,7 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
                 .path()
                 .canonicalize()
                 .map_err(|e| format!("Cannot resolve model path: {e}"))?;
-            if parse_gguf_shard(&path).is_some_and(|shard| shard.index > 1) {
+            if is_gguf && parse_gguf_shard(&path).is_some_and(|shard| shard.index > 1) {
                 continue;
             }
             if !path.starts_with(&root) {
@@ -1291,7 +1418,20 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
                 .and_then(|name| name.to_str())
                 .ok_or_else(|| "Model file name is not valid Unicode".to_string())?
                 .to_string();
-            let header = read_gguf_header_summary(&path).ok();
+            let header = if is_gguf {
+                read_gguf_header_summary(&path).ok()
+            } else {
+                None
+            };
+            if header
+                .as_ref()
+                .and_then(|header| header.general_type.as_deref())
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("adapter"))
+            {
+                // LoRA adapters are attached to their base model at launch instead
+                // of being offered as standalone models.
+                continue;
+            }
             let path_hash = Sha256::digest(path.to_string_lossy().as_bytes());
             let id = format!("local-{}", &format!("{path_hash:x}")[..16]);
             models.push(ModelRecord {
@@ -1308,10 +1448,13 @@ fn scan_model_folders(folders: &[String]) -> AppResult<(Vec<ModelRecord>, Vec<Pa
                 supports_tools: false,
                 supports_vision: false,
                 supports_embeddings: false,
-                notes: Some(
+                notes: Some(if is_strata {
+                    "Strata pack; started through the Strata engine with the FluxAiBot runtime port"
+                        .to_string()
+                } else {
                     "GGUF architecture and context were read; tool and vision support is verified by the runtime"
-                        .to_string(),
-                ),
+                        .to_string()
+                }),
                 last_verified: None,
             });
         }
@@ -1529,6 +1672,8 @@ fn build_runtime_args(
     load_mode: LoadMode,
     backend: RuntimeBackend,
     api_key: &str,
+    architecture: Option<&str>,
+    lora_adapters: &[PathBuf],
 ) -> Vec<OsString> {
     let mut args = vec![
         OsString::from("-m"),
@@ -1570,6 +1715,36 @@ fn build_runtime_args(
             OsString::from("--fit"),
             OsString::from("on"),
         ]);
+    }
+    if architecture.is_some_and(is_qwen4_architecture) {
+        // Qwen4 ships its MTP head inside the GGUF; `draft-mtp` uses it for
+        // self-speculative decoding. The Swift Qwen4 comparison in the local
+        // guide used low reasoning effort, and its model card recommends these
+        // sampling defaults.
+        args.extend([
+            OsString::from("--spec-type"),
+            OsString::from("draft-mtp"),
+            OsString::from("--spec-draft-n-max"),
+            OsString::from("2"),
+            OsString::from("--reasoning-effort"),
+            OsString::from("low"),
+            OsString::from("--temp"),
+            OsString::from("1.0"),
+            OsString::from("--top-p"),
+            OsString::from("0.95"),
+            OsString::from("--top-k"),
+            OsString::from("20"),
+            OsString::from("--min-p"),
+            OsString::from("0.0"),
+        ]);
+    }
+    if !lora_adapters.is_empty() {
+        let joined = lora_adapters
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(",");
+        args.extend([OsString::from("--lora"), OsString::from(joined)]);
     }
     args
 }
@@ -1615,10 +1790,64 @@ fn validate_model_context(path: &Path, requested_tokens: u32) -> AppResult<Optio
 struct GgufHeaderSummary {
     architecture: Option<String>,
     context_length: Option<u64>,
+    /// `general.type` as written by llama.cpp. LoRA adapters use `adapter`.
+    general_type: Option<String>,
 }
 
 fn read_gguf_context_length(path: &Path) -> AppResult<Option<u64>> {
     Ok(read_gguf_header_summary(path)?.context_length)
+}
+
+/// Adaptors stored next to a model are applied when the model starts. Only a
+/// GGUF with `general.type = adapter` and the same architecture as the base
+/// model is attached, so other models in the same folder never receive it.
+fn find_companion_lora_adapters(
+    model_path: &Path,
+    model_architecture: Option<&str>,
+) -> Vec<PathBuf> {
+    let Some(architecture) = model_architecture else {
+        return Vec::new();
+    };
+    let Some(directory) = model_path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut adapters = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == model_path {
+            continue;
+        }
+        let is_gguf = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"));
+        if !is_gguf {
+            continue;
+        }
+        let Ok(header) = read_gguf_header_summary(&path) else {
+            continue;
+        };
+        let is_adapter = header
+            .general_type
+            .as_deref()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("adapter"));
+        let same_architecture = header
+            .architecture
+            .as_deref()
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(architecture));
+        if is_adapter && same_architecture {
+            adapters.push(path);
+        }
+    }
+    adapters.sort();
+    adapters
+}
+
+fn is_qwen4_architecture(architecture: &str) -> bool {
+    architecture.eq_ignore_ascii_case("qwen4") || architecture.eq_ignore_ascii_case("qwen4exp")
 }
 
 fn read_gguf_header_summary(path: &Path) -> AppResult<GgufHeaderSummary> {
@@ -1650,6 +1879,11 @@ fn read_gguf_header_summary(path: &Path) -> AppResult<GgufHeaderSummary> {
             if !architecture.trim().is_empty() {
                 summary.architecture = Some(architecture);
             }
+        } else if key == "general.type" && value_type == 8 {
+            let general_type = read_gguf_string(&mut file, 1024)?;
+            if !general_type.trim().is_empty() {
+                summary.general_type = Some(general_type);
+            }
         } else if key == "context_length" || key.ends_with(".context_length") {
             if let Some(value) = read_gguf_integer(&mut file, value_type)? {
                 summary.context_length = Some(value);
@@ -1657,7 +1891,10 @@ fn read_gguf_header_summary(path: &Path) -> AppResult<GgufHeaderSummary> {
         } else {
             skip_gguf_value(&mut file, value_type)?;
         }
-        if summary.architecture.is_some() && summary.context_length.is_some() {
+        if summary.architecture.is_some()
+            && summary.context_length.is_some()
+            && summary.general_type.is_some()
+        {
             break;
         }
     }
@@ -1945,6 +2182,17 @@ fn is_multimodal_projector(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Qwen4's per-layer embedding (PLE) table is a companion of a Strata/GGUF
+/// model, not a language model that can run on its own.
+fn is_per_layer_embedding_sidecar(path: &Path) -> bool {
+    path.file_name()
+        .map(|name| {
+            let upper = name.to_string_lossy().to_ascii_uppercase();
+            upper.contains("-PLE-") || upper.contains("_PLE_")
+        })
+        .unwrap_or(false)
+}
+
 fn extract_runtime_binary(
     data_dir: &Path,
     backend: RuntimeBackend,
@@ -2215,6 +2463,66 @@ mod tests {
     }
 
     #[test]
+    fn reads_general_type_for_lora_adapters() {
+        let mut bytes = write_gguf_header(3);
+        write_gguf_string(&mut bytes, "general.architecture");
+        bytes.extend(8_u32.to_le_bytes());
+        write_gguf_string(&mut bytes, "qwen4exp");
+        write_gguf_string(&mut bytes, "general.type");
+        bytes.extend(8_u32.to_le_bytes());
+        write_gguf_string(&mut bytes, "adapter");
+        write_gguf_string(&mut bytes, "qwen4exp.context_length");
+        bytes.extend(4_u32.to_le_bytes());
+        bytes.extend(262_144_u32.to_le_bytes());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("adapter.gguf");
+        std::fs::write(&path, bytes).unwrap();
+
+        let summary = read_gguf_header_summary(&path).unwrap();
+        assert_eq!(summary.general_type.as_deref(), Some("adapter"));
+    }
+
+    #[test]
+    fn scan_hides_adapters_and_attaches_matching_companion() {
+        fn gguf_header(architecture: &str, kind: Option<&str>, context: Option<u32>) -> Vec<u8> {
+            let count = 1 + u64::from(kind.is_some()) + u64::from(context.is_some());
+            let mut bytes = write_gguf_header(count);
+            write_gguf_string(&mut bytes, "general.architecture");
+            bytes.extend(8_u32.to_le_bytes());
+            write_gguf_string(&mut bytes, architecture);
+            if let Some(kind) = kind {
+                write_gguf_string(&mut bytes, "general.type");
+                bytes.extend(8_u32.to_le_bytes());
+                write_gguf_string(&mut bytes, kind);
+            }
+            if let Some(context) = context {
+                write_gguf_string(&mut bytes, &format!("{architecture}.context_length"));
+                bytes.extend(4_u32.to_le_bytes());
+                bytes.extend(context.to_le_bytes());
+            }
+            bytes
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let base = directory.path().join("base.gguf");
+        let adapter = directory.path().join("fix.gguf");
+        let foreign = directory.path().join("other.gguf");
+        std::fs::write(&base, gguf_header("qwen4exp", Some("model"), Some(262_144))).unwrap();
+        std::fs::write(&adapter, gguf_header("qwen4exp", Some("adapter"), None)).unwrap();
+        std::fs::write(&foreign, gguf_header("qwen3", Some("adapter"), None)).unwrap();
+
+        let (models, _) = scan_model_folders(&[directory.path().to_string_lossy().to_string()])
+            .expect("scan should succeed");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].file_path, base.canonicalize().unwrap());
+        assert_eq!(
+            find_companion_lora_adapters(&base, Some("qwen4exp")),
+            vec![adapter]
+        );
+    }
+
+    #[test]
     fn rejects_invalid_gguf_and_does_not_infer_missing_context_support() {
         let directory = tempfile::tempdir().unwrap();
         let invalid_path = directory.path().join("invalid.gguf");
@@ -2333,6 +2641,44 @@ mod tests {
         assert_eq!(first[0].modified_unix_nanos, second[0].modified_unix_nanos);
         assert!(!first[0].supports_chat);
         assert!(!first[0].supports_streaming);
+    }
+
+    #[test]
+    fn model_scan_lists_strata_pack_and_skips_its_sidecars() {
+        let directory = tempfile::tempdir().unwrap();
+        let main = directory
+            .path()
+            .join("Swift-Qwen4-35B-A3B-Compact-v3-Multilingual-Fix.strata");
+        std::fs::write(&main, b"pack fixture").unwrap();
+        std::fs::write(
+            directory.path().join("Qwen4-35B-A3B-MTP.strata"),
+            b"draft fixture",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("Qwen4-35B-A3B-Vision.strata"),
+            b"vision fixture",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("Qwen4-35B-A3B-PLE-Q4.gguf"),
+            b"ple fixture",
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("Qwen4-35B-A3B-PLE-Q8_0.gguf"),
+            b"ple fixture",
+        )
+        .unwrap();
+
+        let folders = vec![directory.path().to_string_lossy().to_string()];
+        let (models, _) = scan_model_folders(&folders).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(
+            models[0].display_name,
+            "Swift-Qwen4-35B-A3B-Compact-v3-Multilingual-Fix.strata"
+        );
+        assert!(strata::is_strata_path(&models[0].file_path));
     }
 
     #[test]
@@ -2695,6 +3041,8 @@ mod tests {
             LoadMode::None,
             RuntimeBackend::Vulkan,
             "secret-token",
+            None,
+            &[],
         )
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -2723,6 +3071,8 @@ mod tests {
             LoadMode::None,
             RuntimeBackend::Cpu,
             "secret-token",
+            None,
+            &[],
         )
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -2741,6 +3091,8 @@ mod tests {
             LoadMode::Mmap,
             RuntimeBackend::Vulkan,
             "secret-token",
+            None,
+            &[],
         )
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -2748,6 +3100,56 @@ mod tests {
         .join(" ");
         assert!(mmap_args.contains("--load-mode mmap"));
         assert!(mmap_args.contains("--lazy-mode on"));
+    }
+
+    #[test]
+    fn qwen4_runtime_args_enable_mtp_lora_and_recommended_sampling() {
+        let adapter = PathBuf::from("adapter.gguf");
+        let args = build_runtime_args(
+            Path::new("model.gguf"),
+            "local-test",
+            12346,
+            65_536,
+            KvCacheMode::Q8_0,
+            LoadMode::Mmap,
+            RuntimeBackend::Vulkan,
+            "secret-token",
+            Some("qwen4exp"),
+            std::slice::from_ref(&adapter),
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+        assert!(args.contains("--spec-type draft-mtp"));
+        assert!(args.contains("--spec-draft-n-max 2"));
+        assert!(args.contains("--reasoning-effort low"));
+        assert!(args.contains("--lora adapter.gguf"));
+        assert!(args.contains("--temp 1.0"));
+        assert!(args.contains("--top-p 0.95"));
+        assert!(args.contains("--top-k 20"));
+        assert!(args.contains("--min-p 0.0"));
+
+        let plain = build_runtime_args(
+            Path::new("model.gguf"),
+            "local-test",
+            12346,
+            8192,
+            KvCacheMode::F16,
+            LoadMode::None,
+            RuntimeBackend::Vulkan,
+            "secret-token",
+            Some("qwen3"),
+            &[],
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+        assert!(!plain.contains("--spec-type"));
+        assert!(!plain.contains("--reasoning-effort"));
+        assert!(!plain.contains("--lora"));
     }
 
     #[test]

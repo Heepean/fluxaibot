@@ -1,6 +1,6 @@
 # FluxAiBot — Local AI Hub
 
-FluxAiBot is a Windows desktop application with a Windows 11-style interface for running local GGUF models and exposing its active model, models from a running Ollama server, and loaded LM Studio models through one loopback-only OpenAI-compatible API gateway.
+FluxAiBot is a Windows desktop application with a Windows 11-style interface for running local GGUF models and `.strata` packs (through an installed Strata Terminal) and exposing its active model, models from a running Ollama server, and loaded LM Studio models through one loopback-only OpenAI-compatible API gateway.
 
 ## Interface languages
 
@@ -22,7 +22,7 @@ The interface supports English, Russian, Ukrainian, Spanish, Simplified Chinese,
 4. Use **Models** to run one selected GGUF through the built-in llama.cpp runtime, then open **Chat** to talk to it directly in FluxAiBot without another client.
 5. In **LM Studio**, copy the OpenCode provider snippet for the unified gateway. Its persistent FluxAiBot token routes requests to built-in, Ollama, and loaded LM Studio models.
 
-See the [Russian user guide](docs/USER_GUIDE_RU.md) and [v1.3.0 release notes](docs/RELEASE_NOTES_v1.3.0.md) for installation, model selection, long-context tuning, GPU behavior, API setup, and limitations.
+See the [Russian user guide](docs/USER_GUIDE_RU.md) and [v1.3.2 release notes](docs/RELEASE_NOTES_v1.3.2.md) for installation, model selection, long-context tuning, GPU behavior, API setup, and limitations.
 
 On Windows, run `Publish-to-GitHub.bat` to push the prepared source and release. If needed, it opens the official browser sign-in before publishing to [GitHub Releases](https://github.com/Heepean/fluxaibot/releases).
 
@@ -75,6 +75,7 @@ The FluxAiBot gateway currently implements OpenAI Chat Completions only. It does
 
 - Target: Windows 10/11 x64.
 - The bundled CPU and Vulkan `llama-server` 1.1.0 (llama.cpp) are verified against `src-tauri/resources/runtime-manifest.json` before launch. The CUDA binary remains the validated 0.9.0 build (`cuda_legacy`); new architectures on NVIDIA fall back to the updated Vulkan runtime. The runtime is started with the persistent FluxAiBot API key, its built-in web UI is disabled, and only loopback clients holding that token can use it.
+- GGUF LoRA adapters (`general.type = adapter`) stored next to a model with the same architecture are applied automatically with `--lora`; adapter files are not listed as standalone models. Qwen4-family models launch with their built-in MTP drafter (`--spec-type draft-mtp --spec-draft-n-max 2`), `low` reasoning effort and the Swift Qwen4 sampling defaults (temperature 1.0, top_p 0.95, top_k 20, min_p 0). Verified with Swift-Qwen4-35B-A3B Q4_K_M plus the Multilingual-Fix LoRA on an RX 7700 XT 12 GB / 16 GB RAM system; the model stays memory-bound there (Q4_K_M is 32.8 GiB), so a first answer is slower until the page cache is warm.
 - Portable builds and the NSIS installer contain the runtime inside the main application executable; only the runtime copy extracted to `%LOCALAPPDATA%` is needed to launch it.
 - Application data and SQLite storage are kept under `%LOCALAPPDATA%\FluxAiBot`.
 - The gateway binds only to loopback; it is not exposed to the LAN.

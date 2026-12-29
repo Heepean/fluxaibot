@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub mod gpu;
 pub mod lm_studio;
 pub mod process_supervisor;
+pub mod strata;
 
 /// KV-cache precision requested by the user.
 ///

@@ -1533,8 +1533,9 @@ const app = {
             footer.className = 'model-card-footer';
             const format = document.createElement('span');
             format.className = 'subtle-text';
-            const meta = ['GGUF'];
-            if (Number(model.context_length) > 0) {
+            const isStrata = /\.strata$/i.test(String(model.display_name || model.path || ''));
+            const meta = [isStrata ? 'Strata' : 'GGUF'];
+            if (!isStrata && Number(model.context_length) > 0) {
                 meta.push(`${this.formatContextTokens(model.context_length)} ctx`);
             }
             if (model.architecture) meta.push(String(model.architecture));
