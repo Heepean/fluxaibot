@@ -51,10 +51,9 @@ pub fn validate_path_within_root(path: &Path, root: &Path) -> bool {
 
 /// Check if a path is a regular file (not a symlink or reparse point).
 pub fn is_regular_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    true
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_file() && !metadata.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 /// Redact secrets from a string for logging.
