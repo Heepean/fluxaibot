@@ -1,0 +1,28 @@
+{
+  "name": "llama.cpp llama-server (Linux x86_64)",
+  "version": "1.1.1",
+  "source": "https://github.com/ggml-org/llama.cpp",
+  "source_commit": "8387d233a5c1024f236c53ce6d9dea8087deb535",
+  "sha256": "430cffa288201441552ee5a2ffaa19077a45a6a3831cc5721788e8841ae3bac4",
+  "vulkan_sha256": "be7095a6ce1c82d018d5b4c9bf49ab001369ce3ae18f293e80cfb2dcbc784d36",
+  "authenticode": "not signed; built from the pinned official source by GitHub Actions on Ubuntu 24.04",
+  "build": {
+    "cpu": {
+      "target": "Linux x86_64 CPU",
+      "compiler": "GNU 13.3.0 (Ubuntu 24.04)",
+      "shared_libraries": false,
+      "openmp": false,
+      "native_cpu_optimizations": false,
+      "web_ui": false
+    },
+    "vulkan": {
+      "target": "Linux x86_64 Vulkan and CPU fallback",
+      "compiler": "GNU 13.3.0 (Ubuntu 24.04)",
+      "vulkan": "system libvulkan + RADV/other ICDs",
+      "shared_libraries": false,
+      "openmp": false,
+      "native_cpu_optimizations": false,
+      "web_ui": false
+    }
+  }
+}
