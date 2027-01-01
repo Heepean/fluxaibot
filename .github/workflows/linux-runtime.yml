@@ -2,6 +2,11 @@ name: Build Linux llama-server runtimes
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - linux-port
+    paths:
+      - .github/workflows/linux-runtime.yml
 
 permissions:
   contents: read
