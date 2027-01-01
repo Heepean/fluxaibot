@@ -51,7 +51,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
           tauri build --bundles appimage
-          ls -lh src-tauri/target/release/bundle/appimage/
+          ls -lh target/release/bundle/appimage/
 
       - name: Smoke test Linux app
         run: |
@@ -63,7 +63,7 @@ jobs:
           export NO_AT_BRIDGE=1
           xvfb-run -a -s "-screen 0 1280x860x24" dbus-run-session -- bash -c '
             set -euo pipefail
-            ./src-tauri/target/release/local_ai_hub > "$RUNNER_TEMP/fluxaibot-smoke.log" 2>&1 &
+            ./target/release/local_ai_hub > "$RUNNER_TEMP/fluxaibot-smoke.log" 2>&1 &
             app_pid=$!
             ok=0
             for i in $(seq 1 60); do
@@ -95,9 +95,9 @@ jobs:
           set -euo pipefail
           version=$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')
           mkdir -p linux-release
-          appimage=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' -type f | head -1)
+          appimage=$(find target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' -type f | head -1)
           cp "$appimage" "linux-release/FluxAiBot_${version}_x86_64.AppImage"
-          cp src-tauri/target/release/local_ai_hub "linux-release/FluxAiBot-linux-x64"
+          cp target/release/local_ai_hub "linux-release/FluxAiBot-linux-x64"
           chmod +x linux-release/*
           (cd linux-release && sha256sum * > SHA256SUMS-linux.txt)
           ls -lh linux-release

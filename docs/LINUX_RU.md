@@ -51,7 +51,9 @@ chmod +x FluxAiBot-linux-x64
 ## Проверка
 
 - GitHub Actions Ubuntu 24.04: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, тесты библиотеки, сборка AppImage и smoke-тест запуска с проверкой `/health`.
-- Целевая машина: HP Laptop 15-db1xxx, CachyOS x86_64 (Arch), AMD Ryzen 7 3700U, Radeon Vega 10 (RADV Vulkan), 16 ГБ ОЗУ. Проверено: приложение запускается, локальный шлюз отвечает, Vulkan/CPU runtime обнаруживается.
+- CachyOS x86_64, HP Laptop 15-db1xxx (kernel 7.4.0-3-cachyos), AMD Ryzen 7 3700U, Radeon Vega 10 (RADV Vulkan), 16 ГБ ОЗУ: окно FluxAiBot открылось, локальный шлюз ответил на `/health`, через интерфейс запущена Qwen2.5-0.5B-Instruct-Q4_K_M с `runtime_backend=vulkan` и `AMD Radeon Vega 10 Graphics`. Запрос `/v1/chat/completions` прошёл (HTTP 200, русский ответ, prompt 161.9 ток/с, генерация 37.5 ток/с на этой маленькой модели).
+
+![FluxAiBot 1.3.3 на CachyOS](screenshots/linux-cachyos.png)
 
 ## Сборка из исходников
 
