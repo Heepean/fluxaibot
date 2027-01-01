@@ -55,13 +55,15 @@ pub async fn probe_backend(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_clear();
+        .kill_on_drop(true);
     #[cfg(windows)]
-    command.creation_flags(super::process_supervisor::CREATE_NO_WINDOW);
-    for key in ["SystemRoot", "PATH", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
+    {
+        command.env_clear();
+        command.creation_flags(super::process_supervisor::CREATE_NO_WINDOW);
+        for key in ["SystemRoot", "PATH", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
         }
     }
 

@@ -36,10 +36,52 @@ const MAX_GGUF_METADATA_ENTRIES: u64 = 1_000_000;
 const RUNTIME_READINESS_TIMEOUT: Duration = Duration::from_secs(900);
 const RUNTIME_CONTEXT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RUNTIME_LAUNCH_ATTEMPTS: usize = 6;
+#[cfg(windows)]
+const RUNTIME_MANIFEST: &str = include_str!("../resources/runtime-manifest.json");
+#[cfg(target_os = "linux")]
+const RUNTIME_MANIFEST: &str = include_str!("../resources/runtime-manifest-linux.json");
+#[cfg(not(any(windows, target_os = "linux")))]
 const RUNTIME_MANIFEST: &str = include_str!("../resources/runtime-manifest.json");
 const EMBEDDED_CPU_RUNTIME_ID: u16 = 101;
 const EMBEDDED_VULKAN_RUNTIME_ID: u16 = 102;
 const EMBEDDED_CUDA_RUNTIME_ID: u16 = 103;
+
+#[cfg(windows)]
+const RUNTIME_ENV_VARS: &[&str] = &["SystemRoot", "PATH", "TEMP", "TMP"];
+#[cfg(target_os = "linux")]
+const RUNTIME_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_DIRS",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "LD_LIBRARY_PATH",
+    "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    "VK_ADD_DRIVER_FILES",
+    "VK_LOADER_DRIVERS_SELECT",
+    "AMD_VULKAN_ICD",
+    "RADV_PERFTEST",
+];
+#[cfg(not(any(windows, target_os = "linux")))]
+const RUNTIME_ENV_VARS: &[&str] = &["PATH", "HOME", "TMPDIR"];
+
+fn runtime_environment_allowlist() -> Vec<String> {
+    RUNTIME_ENV_VARS
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect()
+}
 
 async fn load_or_create_api_token(storage: &Storage) -> AppResult<TokenManager> {
     if let Some(token) = storage.get_setting(API_TOKEN_SETTING).await? {
@@ -167,9 +209,8 @@ impl AppState {
             .map_err(|e| format!("Failed to restore the last models folder: {e}"))?
             .map(PathBuf::from);
         let models_folder = saved_models_folder.or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(PathBuf::from)
-                .map(|profile| profile.join("Ai-me"))
+            crate::platform::Platform::home_dir()
+                .map(|home| home.join("Ai-me"))
                 .filter(|path| path.is_dir())
         });
         let http_client = reqwest::Client::builder()
@@ -674,10 +715,7 @@ impl AppState {
 
         let manifest: RuntimeManifest = serde_json::from_str(RUNTIME_MANIFEST)
             .map_err(|e| format!("Invalid bundled runtime manifest: {e}"))?;
-        let env_allowlist = ["SystemRoot", "PATH", "TEMP", "TMP"]
-            .into_iter()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
+        let env_allowlist = runtime_environment_allowlist();
         let candidate_backends = devices
             .iter()
             .map(|device| device.backend)
@@ -2201,12 +2239,16 @@ fn extract_runtime_binary(
     expected_sha256: &str,
 ) -> AppResult<PathBuf> {
     let runtime_dir = data_dir.join("runtime");
+    #[cfg(windows)]
+    let executable_extension = ".exe";
+    #[cfg(not(windows))]
+    let executable_extension = "";
     let filename = if backend == RuntimeBackend::Cpu {
-        format!("llama-server-{version}-{expected_sha256}.exe")
+        format!("llama-server-{version}-{expected_sha256}{executable_extension}")
     } else {
         format!(
-            "llama-server-{}-{version}-{expected_sha256}.exe",
-            backend.as_str()
+            "llama-server-{}-{version}-{expected_sha256}{executable_extension}",
+            backend.as_str(),
         )
     };
     let path = runtime_dir.join(filename);
@@ -2283,9 +2325,33 @@ fn embedded_runtime_resource(resource_id: u16) -> AppResult<&'static [u8]> {
     Ok(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size as usize) })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn embedded_runtime_resource(resource_id: u16) -> AppResult<&'static [u8]> {
+    match resource_id {
+        EMBEDDED_CPU_RUNTIME_ID => Ok(include_bytes!("../resources/linux/llama-server-cpu")),
+        EMBEDDED_VULKAN_RUNTIME_ID => Ok(include_bytes!("../resources/linux/llama-server-vulkan")),
+        _ => Err(format!(
+            "Embedded runtime resource {resource_id} is not available in the Linux build"
+        )),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn embedded_runtime_resource(_resource_id: u16) -> AppResult<&'static [u8]> {
     Err("Bundled runtime resources are available only on Windows".to_string())
+}
+
+#[cfg(unix)]
+fn make_runtime_executable(path: &Path) -> AppResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|error| format!("Cannot make the embedded runtime executable: {error}"))
+}
+
+#[cfg(not(unix))]
+fn make_runtime_executable(_path: &Path) -> AppResult<()> {
+    Ok(())
 }
 
 fn extract_verified_file(
@@ -2304,6 +2370,7 @@ fn extract_verified_file(
         .map_err(|e| format!("Cannot create runtime directory: {e}"))?;
     let path = directory.join(filename);
     if path.is_file() && hash_file(&path)?.eq_ignore_ascii_case(expected_sha256) {
+        make_runtime_executable(&path)?;
         return Ok(());
     }
     if path.exists() {
@@ -2341,6 +2408,7 @@ fn extract_verified_file(
             }
         }
     })?;
+    make_runtime_executable(&path)?;
     Ok(())
 }
 
@@ -2606,6 +2674,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn bundled_cuda_manifest_matches_every_embedded_dependency() {
         let manifest: RuntimeManifest =
             serde_json::from_str(RUNTIME_MANIFEST).expect("parse bundled runtime manifest");

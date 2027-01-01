@@ -295,24 +295,27 @@ mod tests {
         );
     }
 
-    fn where_executable() -> PathBuf {
-        PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot must be set"))
-            .join("System32")
-            .join("where.exe")
+    fn test_process() -> (PathBuf, Vec<OsString>) {
+        #[cfg(windows)]
+        {
+            (
+                PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot must be set"))
+                    .join("System32")
+                    .join("where.exe"),
+                vec![OsString::from("llama-server.exe")],
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            (PathBuf::from("/usr/bin/sleep"), vec![OsString::from("30")])
+        }
     }
 
     #[tokio::test]
     async fn test_supervisor_starts_and_reaps_process() {
         let supervisor = ProcessSupervisor::new();
-        let result = supervisor
-            .spawn(
-                "test",
-                where_executable(),
-                vec![OsString::from("llama-server.exe")],
-                &[],
-                None,
-            )
-            .await;
+        let (executable, args) = test_process();
+        let result = supervisor.spawn("test", executable, args, &[], None).await;
 
         assert!(result.is_ok());
         supervisor.kill("test").await.unwrap();
@@ -322,27 +325,13 @@ mod tests {
     #[tokio::test]
     async fn test_supervisor_rejects_duplicate_label() {
         let supervisor = ProcessSupervisor::new();
-        let executable = where_executable();
+        let (executable, args) = test_process();
         supervisor
-            .spawn(
-                "test",
-                executable.clone(),
-                vec![OsString::from("llama-server.exe")],
-                &[],
-                None,
-            )
+            .spawn("test", executable.clone(), args.clone(), &[], None)
             .await
             .unwrap();
 
-        let result = supervisor
-            .spawn(
-                "test",
-                executable,
-                vec![OsString::from("llama-server.exe")],
-                &[],
-                None,
-            )
-            .await;
+        let result = supervisor.spawn("test", executable, args, &[], None).await;
 
         assert!(result.is_err());
         supervisor.kill("test").await.unwrap();

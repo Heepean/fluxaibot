@@ -17,7 +17,7 @@
 
 ## Что нужно
 
-- FluxAiBot 1.3.2: `D:\fluxaibot\dist\release-20261226-174353\FluxAiBot-portable.exe` (или установщик `FluxAiBot-setup.exe` из той же папки).
+- FluxAiBot 1.3.2 или новее: `D:\fluxaibot\dist\release-20261226-174353\FluxAiBot-portable.exe` (или установщик `FluxAiBot-setup.exe` из той же папки); этот пакет также запускается в FluxAiBot 1.3.3.
 - Strata Terminal в `%LOCALAPPDATA%\Strata\terminal\current` (установлен, версия 0.2.40, Control 0.1.96).
 - Движок Strata 0.1.94 `windows-x86_64-hip` и отдельный shape-engine Qwen4 (q4_lite) 0.1.94. Они устанавливаются командами `strata update` и первым запуском Qwen4; FluxAiBot сам их не скачивает, но использует уже установленные.
 

@@ -1,6 +1,6 @@
 # FluxAiBot — Local AI Hub
 
-FluxAiBot — настольное приложение для Windows 10/11 x64 с интерфейсом в стиле Windows 11: запуск локальных GGUF-моделей и `.strata`-пакетов (через установленный Strata Terminal), встроенный чат, автоматический выбор CUDA/Vulkan/CPU и локальный OpenAI-совместимый API-шлюз.
+FluxAiBot — настольное приложение для Windows 10/11 x64 и Linux x86_64 с интерфейсом в стиле Windows 11: запуск локальных GGUF-моделей и `.strata`-пакетов (Strata Terminal поддерживается в Windows-сборке), встроенный чат, автоматический выбор CUDA/Vulkan/CPU и локальный OpenAI-совместимый API-шлюз.
 
 ## Язык интерфейса
 
@@ -14,11 +14,13 @@ FluxAiBot — настольное приложение для Windows 10/11 x64
 
 [Руководство пользователя: установка, запуск модели, GPU, API и устранение неполадок](docs/USER_GUIDE_RU.md)
 
+[Установка и запуск на Linux x86_64 (CachyOS / Arch)](docs/LINUX_RU.md)
+
 [Практическое руководство: разработка программ, игр и модов с OpenCode и FluxAiBot](docs/CODING_WITH_FLUXAIBOT_RU.md)
 
-[Примечания к версии 1.3.2](docs/RELEASE_NOTES_v1.3.2.md)
+[Примечания к версии 1.3.3](docs/RELEASE_NOTES_v1.3.3.md)
 
-[Скачать последнюю версию](https://github.com/Heepean/fluxaibot/releases/latest) — portable EXE, установщик и SHA-256-суммы.
+[Скачать последнюю версию](https://github.com/Heepean/fluxaibot/releases/latest) — portable EXE, установщик, Linux AppImage и SHA-256-суммы.
 
 Чтобы одной кнопкой отправить исходники и опубликовать текущую версию, сначала соберите portable EXE и установщик через `.\build-release.ps1`, затем запустите [Publish-to-GitHub.bat](Publish-to-GitHub.bat). Если потребуется, скрипт откроет официальный вход GitHub в браузере; после вашего подтверждения отправит проект, файлы Git LFS и артефакты версии из `src-tauri/tauri.conf.json` в Releases. Пароль или токен не запрашиваются.
 

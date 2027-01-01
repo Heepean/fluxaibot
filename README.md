@@ -1,6 +1,6 @@
 # FluxAiBot — Local AI Hub
 
-FluxAiBot is a Windows desktop application with a Windows 11-style interface for running local GGUF models and `.strata` packs (through an installed Strata Terminal) and exposing its active model, models from a running Ollama server, and loaded LM Studio models through one loopback-only OpenAI-compatible API gateway.
+FluxAiBot is a desktop application for Windows 10/11 x64 and Linux x86_64 with a Windows 11-style interface for running local GGUF models and `.strata` packs (Strata Terminal is supported in the Windows build) and exposing its active model, models from a running Ollama server, and loaded LM Studio models through one loopback-only OpenAI-compatible API gateway.
 
 ## Interface languages
 
@@ -22,7 +22,7 @@ The interface supports English, Russian, Ukrainian, Spanish, Simplified Chinese,
 4. Use **Models** to run one selected GGUF through the built-in llama.cpp runtime, then open **Chat** to talk to it directly in FluxAiBot without another client.
 5. In **LM Studio**, copy the OpenCode provider snippet for the unified gateway. Its persistent FluxAiBot token routes requests to built-in, Ollama, and loaded LM Studio models.
 
-See the [Russian user guide](docs/USER_GUIDE_RU.md) and [v1.3.2 release notes](docs/RELEASE_NOTES_v1.3.2.md) for installation, model selection, long-context tuning, GPU behavior, API setup, and limitations.
+See the [Russian user guide](docs/USER_GUIDE_RU.md), the [Linux guide](docs/LINUX_RU.md) and [v1.3.3 release notes](docs/RELEASE_NOTES_v1.3.3.md) for installation, model selection, long-context tuning, GPU behavior, API setup, and limitations.
 
 On Windows, run `Publish-to-GitHub.bat` to push the prepared source and release. If needed, it opens the official browser sign-in before publishing to [GitHub Releases](https://github.com/Heepean/fluxaibot/releases).
 

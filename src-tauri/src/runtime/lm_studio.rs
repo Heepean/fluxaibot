@@ -373,6 +373,18 @@ async fn run_lms(
         "USERPROFILE",
         "APPDATA",
         "LOCALAPPDATA",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "XDG_RUNTIME_DIR",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
     ];
     let environment = std::env::vars()
         .filter(|(key, _)| {

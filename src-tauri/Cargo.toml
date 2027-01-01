@@ -1,6 +1,6 @@
 [package]
 name = "local_ai_hub"
-version = "1.3.2"
+version = "1.3.3"
 edition = "2021"
 license = "MIT"
 description = "Local AI Hub — Windows desktop app for GGUF models and coding-agent integrations"
@@ -47,10 +47,6 @@ path-clean = "0.1"
 which = "8"
 sysinfo = "0.33"
 
-# Windows platform
-[target.'cfg(windows)'.dependencies]
-winreg = "0.52"
-
 # Tauri
 tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-dialog = "2"
@@ -81,6 +77,10 @@ dashmap = "6"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 secrecy = "0.10"
+
+# Windows platform
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
