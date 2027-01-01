@@ -1,0 +1,63 @@
+name: Build Linux llama-server runtimes
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, vulkan]
+    steps:
+      - name: Check out pinned llama.cpp source
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 8387d233a5c1024f236c53ce6d9dea8087deb535
+          path: llama.cpp
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libvulkan-dev glslc spirv-headers
+
+      - name: Build static llama-server
+        shell: bash
+        run: |
+          set -euo pipefail
+          extra=()
+          if [ "${{ matrix.backend }}" = "vulkan" ]; then
+            extra=(-DGGML_VULKAN=ON)
+          else
+            extra=(-DGGML_VULKAN=OFF)
+          fi
+          cmake -S llama.cpp -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_NATIVE=OFF \
+            -DGGML_OPENMP=OFF \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_SERVER=ON \
+            -DGGML_BACKEND_DL=OFF \
+            "${extra[@]}"
+          cmake --build build --target llama-server --parallel 4
+          cp build/bin/llama-server "llama-server-${{ matrix.backend }}"
+          strip --strip-all "llama-server-${{ matrix.backend }}" || true
+          file "llama-server-${{ matrix.backend }}"
+          ldd "llama-server-${{ matrix.backend }}" || true
+          sha256sum "llama-server-${{ matrix.backend }}"
+
+      - name: Upload runtime artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-server-linux-${{ matrix.backend }}
+          path: llama-server-${{ matrix.backend }}
+          if-no-files-found: error
